@@ -1,0 +1,14 @@
+# Binaries
+/hub
+
+# Temporary / backup files
+*.tmp
+*.bak
+
+# Private PKI / TLS material (runtime lives in ~/.local/share/hub/pki/)
+*.key
+*.csr
+*.srl
+*.p12
+*.pfx
+pki/
