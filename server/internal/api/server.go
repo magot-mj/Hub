@@ -75,19 +75,67 @@ func NewServer(
 	return s, nil
 }
 
+func hostOnly(rawHost string) string {
+	host := strings.ToLower(strings.TrimSpace(rawHost))
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return host
+}
+
+func (s *Server) publicURL() string {
+	pub := strings.TrimRight(strings.TrimSpace(s.cfg.PublicURL), "/")
+	if pub == "" {
+		pub = "https://hub.mgt.home"
+	}
+	return pub
+}
+
+func (s *Server) sessionCookieDomain(r *http.Request) string {
+	if len(s.vhosts) == 0 || r == nil || r.TLS == nil {
+		return ""
+	}
+	reqHost := hostOnly(r.Host)
+	if reqHost == "" || net.ParseIP(reqHost) != nil {
+		return ""
+	}
+	pubURL, err := url.Parse(s.publicURL())
+	if err != nil {
+		return ""
+	}
+	pubHost := hostOnly(pubURL.Host)
+	parts := strings.Split(pubHost, ".")
+	if len(parts) < 3 {
+		return ""
+	}
+	parent := strings.Join(parts[1:], ".")
+	if reqHost == parent || strings.HasSuffix(reqHost, "."+parent) {
+		return parent
+	}
+	return ""
+}
+
 func (s *Server) Handler() http.Handler {
 	if len(s.vhosts) == 0 {
 		return s.mux
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host := strings.ToLower(r.Host)
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
+		host := hostOnly(r.Host)
 		if target, ok := s.vhosts[host]; ok {
-			s.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
-				s.proxyToEndpoint(w, r, target, r.URL.Path, "")
-			})(w, r)
+			r = s.guard.WithResolvedPeer(r)
+			if status, err := s.guard.CheckAdmin(r); status != 0 {
+				if status == http.StatusUnauthorized && r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
+					http.Redirect(w, r, s.publicURL()+"/", http.StatusFound)
+					return
+				}
+				writeError(w, status, err.Error())
+				return
+			}
+			if status, err := s.guard.CheckSameOrigin(auth.WithProxiedApp(r)); status != 0 {
+				writeError(w, status, err.Error())
+				return
+			}
+			s.proxyToEndpoint(w, r, target, r.URL.Path, "")
 			return
 		}
 		s.mux.ServeHTTP(w, r)
@@ -95,16 +143,18 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) RedirectHandler() http.Handler {
-	pub := strings.TrimRight(strings.TrimSpace(s.cfg.PublicURL), "/")
-	if pub == "" {
-		pub = "https://hub.mgt.home"
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if status, err := s.guard.CheckPeer(r); status != 0 {
 			writeError(w, status, err.Error())
 			return
 		}
-		http.Redirect(w, r, pub+r.URL.RequestURI(), http.StatusPermanentRedirect)
+		if host := hostOnly(r.Host); host != "" {
+			if _, ok := s.vhosts[host]; ok {
+				http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+				return
+			}
+		}
+		http.Redirect(w, r, s.publicURL()+r.URL.RequestURI(), http.StatusTemporaryRedirect)
 	})
 }
 
@@ -276,7 +326,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
-	http.SetCookie(w, auth.NewSessionCookie(tok, r.TLS != nil, int(auth.SessionTTL.Seconds())))
+	dom := s.sessionCookieDomain(r)
+	if dom != "" {
+		http.SetCookie(w, auth.NewSessionCookie("", r.TLS != nil, -1))
+	}
+	http.SetCookie(w, auth.NewSessionCookieWithDomain(tok, dom, r.TLS != nil, int(auth.SessionTTL.Seconds())))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated":      true,
 		"tier":               "session",
@@ -293,6 +347,9 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	s.guard.Logout(r)
 	http.SetCookie(w, auth.NewSessionCookie("", r.TLS != nil, -1))
+	if dom := s.sessionCookieDomain(r); dom != "" {
+		http.SetCookie(w, auth.NewSessionCookieWithDomain("", dom, r.TLS != nil, -1))
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

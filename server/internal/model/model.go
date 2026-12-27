@@ -49,6 +49,8 @@ type EnumOption struct {
 	Value string `json:"value"`
 	Label string `json:"label"`
 	Tone  string `json:"tone,omitempty"`
+	Group string `json:"group,omitempty"`
+	Color string `json:"color,omitempty"`
 }
 
 type Entity struct {

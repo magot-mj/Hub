@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"hub/server/internal/auth"
 	"hub/server/internal/broker"
@@ -89,7 +90,7 @@ func TestStaticHeadersLANBlockAndHTTPRedirect(t *testing.T) {
 	redirReq.RemoteAddr = trustedPeer
 	redirRec := httptest.NewRecorder()
 	srv.RedirectHandler().ServeHTTP(redirRec, redirReq)
-	if redirRec.Code != http.StatusPermanentRedirect || redirRec.Header().Get("Location") != "https://hub.mgt.home/test?a=1" {
+	if redirRec.Code != http.StatusTemporaryRedirect || redirRec.Header().Get("Location") != "https://hub.mgt.home/test?a=1" {
 		t.Fatalf("redirect = %d loc=%q", redirRec.Code, redirRec.Header().Get("Location"))
 	}
 }
@@ -252,5 +253,158 @@ func TestModuleAddCommandAndAudit(t *testing.T) {
 	h.ServeHTTP(auditRec, auditReq)
 	if auditRec.Code != http.StatusOK || !strings.Contains(auditRec.Body.String(), `"hub:ts:idea-s3"`) {
 		t.Fatalf("audit = %d body=%s", auditRec.Code, auditRec.Body.String())
+	}
+}
+
+func TestVhostRoutingRedirectAndSessionAuth(t *testing.T) {
+	var mu sync.Mutex
+	var gotMethod, gotPath string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	st, err := store.NewJSONStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewJSONStore: %v", err)
+	}
+	cfg, err := st.LoadConfig("America/Vancouver")
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	cfg.TrustedAdminNodes = []string{"idea-s3"}
+	cfg.PublicURL = "https://hub.mgt.home"
+	cfg.Vhosts = []model.VhostTarget{
+		{Host: "files.mgt.home", Endpoint: upstream.URL},
+	}
+
+	pwHash, err := auth.HashPassword("correct-horse-battery")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	guard := auth.NewGuard(cfg.AdminToken, cfg.TrustedAdminNodes, func(string) string { return "" })
+	guard.SetPasswordHash(pwHash)
+	br := broker.New()
+	mgr := registry.NewManager(st, br)
+	srv, err := NewServer(cfg, st, guard, mgr, br, func() int64 { return 1700000000000 })
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	h := srv.Handler()
+
+	// HTTP -> HTTPS redirect preserves vhost host and falls back to PublicURL for unknown hosts.
+	vhRedirReq := httptest.NewRequest(http.MethodGet, "/foo?x=1", nil)
+	vhRedirReq.Host = "files.mgt.home"
+	vhRedirReq.RemoteAddr = phonePeer
+	vhRedirRec := httptest.NewRecorder()
+	srv.RedirectHandler().ServeHTTP(vhRedirRec, vhRedirReq)
+	if vhRedirRec.Code != http.StatusTemporaryRedirect || vhRedirRec.Header().Get("Location") != "https://files.mgt.home/foo?x=1" {
+		t.Fatalf("vhost redirect = %d loc=%q", vhRedirRec.Code, vhRedirRec.Header().Get("Location"))
+	}
+
+	unkRedirReq := httptest.NewRequest(http.MethodGet, "/bar?y=2", nil)
+	unkRedirReq.Host = "opti.mgt.home"
+	unkRedirReq.RemoteAddr = phonePeer
+	unkRedirRec := httptest.NewRecorder()
+	srv.RedirectHandler().ServeHTTP(unkRedirRec, unkRedirReq)
+	if unkRedirRec.Code != http.StatusTemporaryRedirect || unkRedirRec.Header().Get("Location") != "https://hub.mgt.home/bar?y=2" {
+		t.Fatalf("unknown redirect = %d loc=%q", unkRedirRec.Code, unkRedirRec.Header().Get("Location"))
+	}
+
+	// Unauthenticated browser GET on vhost redirects to Hub login.
+	unauthReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	unauthReq.Host = "files.mgt.home"
+	unauthReq.RemoteAddr = phonePeer
+	unauthReq.Header.Set("Accept", "text/html,application/xhtml+xml")
+	unauthRec := httptest.NewRecorder()
+	h.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusFound || unauthRec.Header().Get("Location") != "https://hub.mgt.home/" {
+		t.Fatalf("unauth vhost GET = %d loc=%q", unauthRec.Code, unauthRec.Header().Get("Location"))
+	}
+
+	// Login over TLS on hub.mgt.home sets Domain=mgt.home session cookie.
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"password":"correct-horse-battery"}`))
+	loginReq.Host = "hub.mgt.home"
+	loginReq.RemoteAddr = phonePeer
+	loginReq.TLS = &tls.ConnectionState{}
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login = %d body=%s", loginRec.Code, loginRec.Body.String())
+	}
+	cookies := loginRec.Result().Cookies()
+	var sessCookie, clearCookie *http.Cookie
+	for _, c := range cookies {
+		if c.Name != auth.SessionCookieName {
+			continue
+		}
+		if c.Domain == "" && c.MaxAge < 0 {
+			clearCookie = c
+		} else if c.Domain == "mgt.home" && c.Value != "" {
+			sessCookie = c
+		}
+	}
+	if clearCookie == nil {
+		t.Fatalf("expected clearing host-only cookie in %+v", cookies)
+	}
+	if sessCookie == nil || sessCookie.Domain != "mgt.home" {
+		t.Fatalf("session cookie = %+v, want Domain=mgt.home", sessCookie)
+	}
+
+	// Duplicate hub_session cookies (stale host-only first, valid domain cookie second) still authenticate.
+	dupReq := httptest.NewRequest(http.MethodGet, "/api/snapshot", nil)
+	dupReq.Host = "hub.mgt.home"
+	dupReq.RemoteAddr = phonePeer
+	dupReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "stale-old-token"})
+	dupReq.AddCookie(sessCookie)
+	dupRec := httptest.NewRecorder()
+	h.ServeHTTP(dupRec, dupReq)
+	if dupRec.Code != http.StatusOK {
+		t.Fatalf("duplicate cookie snapshot = %d body=%s", dupRec.Code, dupRec.Body.String())
+	}
+
+	// Session cookie works on files.mgt.home for GET and same-origin POST without X-Hub-UI.
+	getReq := httptest.NewRequest(http.MethodGet, "/api/apps/files/", nil)
+	getReq.Host = "files.mgt.home"
+	getReq.RemoteAddr = phonePeer
+	getReq.AddCookie(sessCookie)
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("vhost GET = %d body=%s", getRec.Code, getRec.Body.String())
+	}
+	mu.Lock()
+	if gotMethod != http.MethodGet || gotPath != "/api/apps/files/" {
+		mu.Unlock()
+		t.Fatalf("upstream got (%q, %q), want (GET, /api/apps/files/)", gotMethod, gotPath)
+	}
+	mu.Unlock()
+
+	postReq := httptest.NewRequest(http.MethodPost, "/api/apps/files/api/login", nil)
+	postReq.Host = "files.mgt.home"
+	postReq.RemoteAddr = phonePeer
+	postReq.Header.Set("Origin", "https://files.mgt.home")
+	postReq.AddCookie(sessCookie)
+	postRec := httptest.NewRecorder()
+	h.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusOK {
+		t.Fatalf("vhost same-origin POST = %d body=%s", postRec.Code, postRec.Body.String())
+	}
+
+	// Cross-origin POST with valid session cookie is rejected.
+	csrfReq := httptest.NewRequest(http.MethodPost, "/api/apps/files/api/login", nil)
+	csrfReq.Host = "files.mgt.home"
+	csrfReq.RemoteAddr = phonePeer
+	csrfReq.Header.Set("Origin", "https://evil.example")
+	csrfReq.AddCookie(sessCookie)
+	csrfRec := httptest.NewRecorder()
+	h.ServeHTTP(csrfRec, csrfReq)
+	if csrfRec.Code != http.StatusForbidden {
+		t.Fatalf("vhost cross-origin POST = %d, want 403", csrfRec.Code)
 	}
 }

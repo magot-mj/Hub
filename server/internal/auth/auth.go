@@ -44,6 +44,22 @@ var (
 
 type PeerResolver func(remoteAddr string) string
 type peerContextKey struct{}
+type proxiedAppContextKey struct{}
+
+func WithProxiedApp(r *http.Request) *http.Request {
+	if r == nil {
+		return nil
+	}
+	return r.WithContext(context.WithValue(r.Context(), proxiedAppContextKey{}, true))
+}
+
+func isProxiedApp(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	ok, _ := r.Context().Value(proxiedAppContextKey{}).(bool)
+	return ok
+}
 
 type Guard interface {
 	WithResolvedPeer(r *http.Request) *http.Request
@@ -186,23 +202,31 @@ func (g *DefaultGuard) hasValidBearer(r *http.Request) bool {
 }
 
 func (g *DefaultGuard) hasValidSession(r *http.Request) bool {
-	cookie, err := r.Cookie(SessionCookieName)
-	if err != nil || cookie.Value == "" {
+	var tokens []string
+	for _, c := range r.Cookies() {
+		if c.Name == SessionCookieName && c.Value != "" {
+			tokens = append(tokens, c.Value)
+		}
+	}
+	if len(tokens) == 0 {
 		return false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	exp, ok := g.sessions[cookie.Value]
-	if !ok {
-		return false
-	}
 	now := g.nowLocked()
-	if !now.Before(exp) {
-		delete(g.sessions, cookie.Value)
-		return false
+	for _, tok := range tokens {
+		exp, ok := g.sessions[tok]
+		if !ok {
+			continue
+		}
+		if !now.Before(exp) {
+			delete(g.sessions, tok)
+			continue
+		}
+		g.sessions[tok] = now.Add(SessionTTL)
+		return true
 	}
-	g.sessions[cookie.Value] = now.Add(SessionTTL)
-	return true
+	return false
 }
 
 func (g *DefaultGuard) SessionInfo(r *http.Request) (bool, string) {
@@ -253,7 +277,7 @@ func (g *DefaultGuard) CheckSameOrigin(r *http.Request) (int, error) {
 			return http.StatusForbidden, errors.New("cross-origin request rejected")
 		}
 	}
-	if !IsLoopback(r.RemoteAddr) && !g.isTrustedPeer(r) && !g.hasValidBearer(r) && !strings.HasPrefix(r.URL.Path, "/api/apps/") {
+	if !IsLoopback(r.RemoteAddr) && !g.isTrustedPeer(r) && !g.hasValidBearer(r) && !strings.HasPrefix(r.URL.Path, "/api/apps/") && !isProxiedApp(r) {
 		if _, err := r.Cookie(SessionCookieName); err == nil {
 			if r.Header.Get(UIHeader) != "1" {
 				return http.StatusForbidden, errors.New("missing UI request header")
@@ -311,12 +335,19 @@ func (g *DefaultGuard) LoginWithPassword(r *http.Request, password string) (stri
 }
 
 func (g *DefaultGuard) Logout(r *http.Request) {
-	cookie, err := r.Cookie(SessionCookieName)
-	if err != nil || cookie.Value == "" {
+	var tokens []string
+	for _, c := range r.Cookies() {
+		if c.Name == SessionCookieName && c.Value != "" {
+			tokens = append(tokens, c.Value)
+		}
+	}
+	if len(tokens) == 0 {
 		return
 	}
 	g.mu.Lock()
-	delete(g.sessions, cookie.Value)
+	for _, tok := range tokens {
+		delete(g.sessions, tok)
+	}
 	g.mu.Unlock()
 }
 
@@ -343,9 +374,14 @@ func (g *DefaultGuard) ActorLabel(r *http.Request) string {
 }
 
 func NewSessionCookie(token string, secure bool, maxAge int) *http.Cookie {
+	return NewSessionCookieWithDomain(token, "", secure, maxAge)
+}
+
+func NewSessionCookieWithDomain(token, domain string, secure bool, maxAge int) *http.Cookie {
 	return &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    token,
+		Domain:   domain,
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   secure,
