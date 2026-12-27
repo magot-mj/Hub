@@ -1,0 +1,20 @@
+# /etc/hosts.mgt.home — Private DNS records for *.mgt.home
+# After editing, run: sudo systemctl reload dnsmasq
+#
+# Strategy:
+# - Tailscale-capable hosts resolve to their 100.x.y.z Tailscale IP so
+#   tailscaled whois identity works identically at home and away, while
+#   Tailscale automatically takes a direct LAN peer-to-peer path on Wi-Fi/Ethernet.
+# - LAN-only hardware (e.g., ESP32s without Tailscale) resolves to 192.168.0.x
+#   and is reachable away from home through opti-7040f's /25 subnet routes
+#   (with esp32-s3's /24 route as automatic fallback when opti-7040f sleeps).
+
+# opti-7040f (hub, Samba/SSH alias, filebrowser vhost, NetLock alias)
+100.106.217.111  hub.mgt.home hub opti.mgt.home opti files.mgt.home files netlock.mgt.home netlock
+
+# Low-power Wake-on-LAN relay (esp32-s3)
+100.67.105.91    esp-wol.mgt.home esp-wol
+
+# --- Examples for future LAN-only devices (uncomment and adjust IPs) ---
+# 192.168.0.42   esp-lamp.mgt.home esp-lamp
+# 192.168.0.50   printer.mgt.home printer
