@@ -7,11 +7,41 @@ const state = {
   ui: { modules: {} },
   audit: [],
   expanded: new Set(),
+  openEnumTray: new Map(),
+  openColorEdit: new Map(),
   sse: null,
   activeAppUnmount: null,
   activeAppCssId: null,
   toastTimer: null,
 };
+
+let activePointerControl = false;
+let pendingOverviewRender = false;
+
+function isOverviewInteracting() {
+  if (activePointerControl) return true;
+  const ae = document.activeElement;
+  if (!ae || !viewRoot.contains(ae)) return false;
+  if (ae.tagName === "SELECT") return true;
+  if (ae.tagName === "INPUT" && ae.type !== "checkbox" && ae.type !== "button") return true;
+  return false;
+}
+
+function flushPendingRender() {
+  if (pendingOverviewRender && state.tab === "overview" && !isOverviewInteracting()) {
+    pendingOverviewRender = false;
+    renderOverview();
+  }
+}
+
+for (const evName of ["pointerup", "pointercancel", "touchend"]) {
+  window.addEventListener(evName, () => {
+    if (activePointerControl) {
+      activePointerControl = false;
+      setTimeout(flushPendingRender, 0);
+    }
+  });
+}
 
 const loginView = document.getElementById("login-view");
 const loginForm = document.getElementById("login-form");
@@ -118,7 +148,17 @@ function startSSE() {
   state.sse = es;
 
   es.addEventListener("open", () => setConnState("live", "Live"));
-  es.addEventListener("error", () => setConnState("warn", "Reconnecting…"));
+  es.addEventListener("error", () => {
+    setConnState("warn", "Reconnecting…");
+    api("GET", "/api/session")
+      .then((sess) => {
+        if (!sess.authenticated) {
+          state.session = sess;
+          showLogin(Boolean(sess.passwordConfigured));
+        }
+      })
+      .catch(() => {});
+  });
 
   es.addEventListener("snapshot", (ev) => {
     try {
@@ -151,7 +191,10 @@ function startSSE() {
       mod.state = delta.state || mod.state;
       if (delta.history) mod.history = delta.history;
       mod.online = true;
-      if (state.tab === "overview") renderView();
+      if (state.tab === "overview") {
+        if (isOverviewInteracting()) pendingOverviewRender = true;
+        else renderView();
+      }
     } catch { /* ignore */ }
   });
 }
@@ -274,6 +317,83 @@ function buildSparkline(samples) {
   return svg;
 }
 
+const DEFAULT_COLOR_SWATCHES = [
+  { hex: "#ffb366", label: "Warm" },
+  { hex: "#ffffff", label: "White" },
+  { hex: "#ff2a1a", label: "Red" },
+  { hex: "#ff6a00", label: "Amber" },
+  { hex: "#18e048", label: "Green" },
+  { hex: "#00d4ff", label: "Cyan" },
+  { hex: "#2060ff", label: "Blue" },
+  { hex: "#a028ff", label: "Purple" },
+];
+
+function loadColorSwatches(key) {
+  const defaults = DEFAULT_COLOR_SWATCHES.map((sw) => sw.hex);
+  try {
+    const raw = localStorage.getItem(`hub.swatches.${key}`);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === DEFAULT_COLOR_SWATCHES.length &&
+      parsed.every((c) => typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c))
+    ) {
+      return parsed.map((c) => c.toLowerCase());
+    }
+  } catch { /* ignore storage errors */ }
+  return defaults;
+}
+
+function saveColorSwatches(key, list) {
+  try {
+    localStorage.setItem(`hub.swatches.${key}`, JSON.stringify(list));
+  } catch { /* ignore storage errors */ }
+}
+
+function clearModuleColorEdit(modID) {
+  const prefix = `${modID}:`;
+  for (const k of state.openColorEdit.keys()) {
+    if (k.startsWith(prefix)) state.openColorEdit.delete(k);
+  }
+}
+
+function rgbHexToHS(hex) {
+  if (typeof hex !== "string" || !/^#[0-9a-fA-F]{6}$/.test(hex)) return { h: 210, s: 60 };
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  if (d === 0) return { h: 0, s: 0 };
+  let h = 0;
+  if (max === r) h = ((g - b) / d) % 6;
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  h = Math.round(h * 60);
+  if (h < 0) h += 360;
+  const s = max === 0 ? 0 : Math.round((d / max) * 100);
+  return { h, s };
+}
+
+function hsToRgbHex(h, s) {
+  const sat = Math.max(0, Math.min(100, s)) / 100;
+  const hue = ((h % 360) + 360) % 360;
+  const c = sat;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = 1 - c;
+  let r1 = 0, g1 = 0, b1 = 0;
+  if (hue < 60) [r1, g1, b1] = [c, x, 0];
+  else if (hue < 120) [r1, g1, b1] = [x, c, 0];
+  else if (hue < 180) [r1, g1, b1] = [0, c, x];
+  else if (hue < 240) [r1, g1, b1] = [0, x, c];
+  else if (hue < 300) [r1, g1, b1] = [x, 0, c];
+  else [r1, g1, b1] = [c, 0, x];
+  const toHex = (v) => Math.round((v + m) * 255).toString(16).padStart(2, "0");
+  return `#${toHex(r1)}${toHex(g1)}${toHex(b1)}`;
+}
+
 function buildToggle(checked, disabled, onChange) {
   const input = el("input", {
     type: "checkbox",
@@ -342,24 +462,28 @@ function buildEntity(mod, ent, isHeader = false) {
         step: ent.step ?? 1,
         value: typeof val === "number" ? val : ent.min,
         disabled,
+        onpointerdown: () => { activePointerControl = true; },
+        ontouchstart: () => { activePointerControl = true; },
         oninput: () => {
           const num = Number(slider.value);
           readout.textContent = formatNumber(ent, num);
           const now = Date.now();
           clearTimeout(timer);
-          if (now - lastSent >= 85) {
+          if (now - lastSent >= 120) {
             lastSent = now;
             sendCommand(modID, ent.id, num);
           } else {
             timer = setTimeout(() => {
               lastSent = Date.now();
               sendCommand(modID, ent.id, Number(slider.value));
-            }, 85);
+            }, 120);
           }
         },
         onchange: () => {
           clearTimeout(timer);
+          activePointerControl = false;
           sendCommand(modID, ent.id, Number(slider.value));
+          setTimeout(flushPendingRender, 0);
         },
       });
       return el("div", { class: "entity-row" }, [
@@ -388,6 +512,90 @@ function buildEntity(mod, ent, isHeader = false) {
 
   if (ent.type === "enum") {
     const opts = ent.options || [];
+    if (ent.access === "rw" && opts.some((o) => o.group)) {
+      const groups = [];
+      const byName = new Map();
+      for (const o of opts) {
+        const name = o.group || "Other";
+        let g = byName.get(name);
+        if (!g) {
+          g = { name, items: [] };
+          byName.set(name, g);
+          groups.push(g);
+        }
+        g.items.push(o);
+      }
+      const activeOpt = opts.find((o) => o.value === val);
+      const trayKey = `${modID}:${ent.id}`;
+      const openGroup = state.openEnumTray.get(trayKey) || null;
+
+      const pills = groups.map((g) => {
+        const isActive = Boolean(activeOpt && activeOpt.group === g.name);
+        const isOpen = openGroup === g.name;
+        const c = isActive ? (activeOpt.color || "") : "";
+        const isRainbow = c === "rainbow";
+        const isHex = /^#[0-9a-fA-F]{6}$/.test(c);
+        const cls = [
+          "mode-pill",
+          isActive ? "active" : "",
+          isOpen ? "open" : "",
+          isActive && isRainbow ? "rainbow" : "",
+          isActive && isHex ? "tinted" : "",
+        ].filter(Boolean).join(" ");
+        const btn = el("button", {
+          type: "button",
+          class: cls,
+          disabled,
+          title: isActive ? `${g.name}: ${activeOpt.label || activeOpt.value}` : g.name,
+          onclick: () => {
+            if (g.items.length === 1) {
+              state.openEnumTray.delete(trayKey);
+              clearModuleColorEdit(modID);
+              sendCommand(modID, ent.id, g.items[0].value);
+            } else {
+              if (openGroup === g.name) state.openEnumTray.delete(trayKey);
+              else state.openEnumTray.set(trayKey, g.name);
+              renderOverview();
+            }
+          },
+        }, [
+          isActive && (isHex || isRainbow)
+            ? el("span", { class: `pill-dot${isRainbow ? " rainbow" : ""}` })
+            : null,
+          el("span", { text: g.name }),
+        ]);
+        if (isActive && isHex) btn.style.setProperty("--pill-color", c);
+        return btn;
+      });
+
+      const rows = [el("div", { class: "pill-row" }, pills)];
+      if (openGroup && byName.has(openGroup)) {
+        const items = byName.get(openGroup).items;
+        rows.push(el("div", { class: "pill-tray" }, items.map((o) => {
+          const isHex = /^#[0-9a-fA-F]{6}$/.test(o.color || "");
+          const isRainbow = o.color === "rainbow";
+          const chip = el("button", {
+            type: "button",
+            class: `tray-chip${o.value === val ? " active" : ""}`,
+            disabled,
+            onclick: () => {
+              state.openEnumTray.delete(trayKey);
+              clearModuleColorEdit(modID);
+              sendCommand(modID, ent.id, o.value);
+              renderOverview();
+            },
+          }, [
+            (isHex || isRainbow)
+              ? el("span", { class: `pill-dot${isRainbow ? " rainbow" : ""}` })
+              : null,
+            el("span", { text: o.label || o.value }),
+          ]);
+          if (isHex) chip.style.setProperty("--pill-color", o.color);
+          return chip;
+        })));
+      }
+      return el("div", { class: "entity-row" }, rows);
+    }
     if (ent.access === "rw" && opts.length <= 4) {
       return el("div", { class: "entity-row" }, [
         el("span", { class: "entity-label", text: ent.label || ent.id }),
@@ -406,7 +614,11 @@ function buildEntity(mod, ent, isHeader = false) {
       const sel = el("select", {
         class: "field",
         disabled,
-        onchange: () => sendCommand(modID, ent.id, sel.value),
+        onblur: () => setTimeout(flushPendingRender, 0),
+        onchange: () => {
+          sendCommand(modID, ent.id, sel.value);
+          sel.blur();
+        },
       }, opts.map((o) => el("option", { value: o.value, selected: val === o.value, text: o.label || o.value })));
       return el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: ent.label || ent.id }), sel]);
     }
@@ -419,18 +631,123 @@ function buildEntity(mod, ent, isHeader = false) {
 
   // string
   if (ent.format === "color" && ent.access === "rw") {
-    const hex = typeof val === "string" && /^#[0-9a-fA-F]{6}$/.test(val) ? val : "#9bb0d4";
-    const inp = el("input", {
-      type: "color",
-      class: "color-input",
-      value: hex,
-      disabled,
-      onchange: () => sendCommand(modID, ent.id, inp.value),
+    const hex = typeof val === "string" && /^#[0-9a-fA-F]{6}$/.test(val) ? val.toLowerCase() : "#ffb366";
+    const key = `${modID}:${ent.id}`;
+    const swatches = loadColorSwatches(key);
+    const editIdx = state.openColorEdit.has(key) ? state.openColorEdit.get(key) : null;
+
+    const dots = swatches.map((swHex, i) => {
+      const isActive = editIdx === i || (editIdx === null && hex === swHex);
+      const dot = el("button", {
+        type: "button",
+        class: `swatch-dot${isActive ? " active" : ""}`,
+        title: `${DEFAULT_COLOR_SWATCHES[i].label} — click to apply & edit`,
+        disabled,
+        onclick: () => {
+          if (editIdx === i) {
+            state.openColorEdit.delete(key);
+            renderOverview();
+          } else {
+            state.openColorEdit.set(key, i);
+            sendCommand(modID, ent.id, swatches[i]);
+            renderOverview();
+          }
+        },
+      });
+      dot.style.setProperty("--swatch", swHex);
+      return dot;
     });
-    return el("div", { class: "entity-inline" }, [
-      el("span", { class: "entity-label", text: ent.label || ent.id }),
-      el("div", { class: "row" }, [el("span", { class: "entity-val small", text: hex }), inp]),
-    ]);
+
+    const rows = [el("div", { class: "swatch-row" }, dots)];
+
+    if (editIdx !== null && editIdx >= 0 && editIdx < swatches.length) {
+      const hs = rgbHexToHS(swatches[editIdx]);
+      let curH = hs.h;
+      let curS = hs.s;
+      let lastSent = 0;
+      let timer = null;
+      const hexReadout = el("span", { class: "mono small muted", text: swatches[editIdx] });
+
+      const applyEdit = (final) => {
+        const nextHex = hsToRgbHex(curH, curS);
+        swatches[editIdx] = nextHex;
+        saveColorSwatches(key, swatches);
+        dots[editIdx].style.setProperty("--swatch", nextHex);
+        hexReadout.textContent = nextHex;
+        const now = Date.now();
+        clearTimeout(timer);
+        if (final || now - lastSent >= 120) {
+          lastSent = now;
+          sendCommand(modID, ent.id, nextHex);
+        } else {
+          timer = setTimeout(() => {
+            lastSent = Date.now();
+            sendCommand(modID, ent.id, hsToRgbHex(curH, curS));
+          }, 120);
+        }
+      };
+
+      const hueSlider = el("input", {
+        type: "range",
+        class: "range-input hue-range",
+        min: 0,
+        max: 359,
+        step: 1,
+        value: curH,
+        disabled,
+        onpointerdown: () => { activePointerControl = true; },
+        ontouchstart: () => { activePointerControl = true; },
+        oninput: () => { curH = Number(hueSlider.value); applyEdit(false); },
+        onchange: () => { activePointerControl = false; curH = Number(hueSlider.value); applyEdit(true); setTimeout(flushPendingRender, 0); },
+      });
+
+      const satSlider = el("input", {
+        type: "range",
+        class: "range-input",
+        min: 0,
+        max: 100,
+        step: 1,
+        value: curS,
+        disabled,
+        onpointerdown: () => { activePointerControl = true; },
+        ontouchstart: () => { activePointerControl = true; },
+        oninput: () => { curS = Number(satSlider.value); applyEdit(false); },
+        onchange: () => { activePointerControl = false; curS = Number(satSlider.value); applyEdit(true); setTimeout(flushPendingRender, 0); },
+      });
+
+      rows.push(el("div", { class: "color-panel" }, [
+        el("div", { class: "color-panel-head" }, [
+          hexReadout,
+          el("div", { class: "color-panel-actions" }, [
+            el("button", {
+              type: "button",
+              class: "btn btn-ghost small",
+              text: "Reset",
+              disabled,
+              onclick: () => {
+                const defHex = DEFAULT_COLOR_SWATCHES[editIdx].hex;
+                swatches[editIdx] = defHex;
+                saveColorSwatches(key, swatches);
+                sendCommand(modID, ent.id, defHex);
+                renderOverview();
+              },
+            }),
+            el("button", {
+              type: "button",
+              class: "btn btn-ghost small",
+              text: "Done",
+              onclick: () => {
+                state.openColorEdit.delete(key);
+                renderOverview();
+              },
+            }),
+          ]),
+        ]),
+        el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Hue" }), hueSlider]),
+        el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Richness" }), satSlider]),
+      ]));
+    }
+    return el("div", { class: "entity-row" }, rows);
   }
   if (ent.access === "rw") {
     const inp = el("input", {
@@ -461,6 +778,13 @@ function buildModuleCard(mod) {
     ? el("span", { class: "pill", text: "Offline" })
     : headerEnt
       ? buildEntity(mod, headerEnt, true)
+      : mod.config.class === "app"
+        ? el("button", {
+            type: "button",
+            class: "btn small",
+            text: "Open",
+            onclick: () => switchTab(`app:${mod.config.id}`),
+          })
       : null;
 
   const children = [
@@ -512,11 +836,11 @@ function renderOverview() {
     );
   }
 
-  const cardsMods = state.modules.filter((m) => m.config.enabled && (m.config.class === "device" || m.manifest));
+  const cardsMods = state.modules.filter((m) => m.config.enabled);
   if (cardsMods.length === 0) {
     sections.push(
       el("div", { class: "card empty-box" }, [
-        el("p", { text: "No device modules connected yet." }),
+        el("p", { text: "No modules connected yet." }),
         el("button", {
           type: "button",
           class: "btn btn-primary",
@@ -532,7 +856,7 @@ function renderOverview() {
   const grouped = new Map();
   for (const m of cardsMods) {
     const ov = state.ui?.modules?.[m.config.id] || {};
-    const group = ov.group || m.manifest?.group || "General";
+    const group = ov.group || m.manifest?.group || (m.config.class === "app" ? "Apps" : "General");
     if (!grouped.has(group)) grouped.set(group, []);
     grouped.get(group).push(m);
   }
