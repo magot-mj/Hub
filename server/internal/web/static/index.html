@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111317">
+  <title>Hub</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/hub-icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/hub-192.png">
+  <link rel="apple-touch-icon" sizes="192x192" href="/assets/hub-192.png">
+  <link rel="manifest" href="/assets/manifest.webmanifest">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <section id="login-view" class="login-wrap hidden" aria-label="Sign in">
+    <div class="card login-card">
+      <h1 class="login-brand">Hub</h1>
+      <form id="login-form" class="stack-sm">
+        <input id="login-password" type="password" class="field" placeholder="Password" autocomplete="current-password" required>
+        <button id="login-submit" type="submit" class="btn btn-primary full">Sign in</button>
+      </form>
+      <p id="login-status" class="muted center small hidden"></p>
+    </div>
+  </section>
+
+  <div id="shell-view" class="hub-shell hidden">
+    <header class="hub-topbar">
+      <div class="hub-topbar-left">
+        <span class="hub-brand">Hub</span>
+        <nav id="top-nav" class="hub-nav" aria-label="Navigation"></nav>
+      </div>
+      <div class="hub-topbar-right">
+        <span id="conn-dot" class="conn-dot" title="Disconnected"></span>
+        <button id="logout-btn" type="button" class="btn btn-ghost small hidden">Sign out</button>
+      </div>
+    </header>
+
+    <main id="view-root" class="hub-main"></main>
+    <nav id="bottom-nav" class="hub-bottom-nav" aria-label="Mobile Navigation"></nav>
+  </div>
+
+  <div id="toast" class="hub-toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>
