@@ -202,31 +202,23 @@ func (g *DefaultGuard) hasValidBearer(r *http.Request) bool {
 }
 
 func (g *DefaultGuard) hasValidSession(r *http.Request) bool {
-	var tokens []string
-	for _, c := range r.Cookies() {
-		if c.Name == SessionCookieName && c.Value != "" {
-			tokens = append(tokens, c.Value)
-		}
-	}
-	if len(tokens) == 0 {
+	c, err := r.Cookie(SessionCookieName)
+	if err != nil || c.Value == "" {
 		return false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	now := g.nowLocked()
-	for _, tok := range tokens {
-		exp, ok := g.sessions[tok]
-		if !ok {
-			continue
-		}
-		if !now.Before(exp) {
-			delete(g.sessions, tok)
-			continue
-		}
-		g.sessions[tok] = now.Add(SessionTTL)
-		return true
+	exp, ok := g.sessions[c.Value]
+	if !ok {
+		return false
 	}
-	return false
+	now := g.nowLocked()
+	if !now.Before(exp) {
+		delete(g.sessions, c.Value)
+		return false
+	}
+	g.sessions[c.Value] = now.Add(SessionTTL)
+	return true
 }
 
 func (g *DefaultGuard) SessionInfo(r *http.Request) (bool, string) {
@@ -335,19 +327,12 @@ func (g *DefaultGuard) LoginWithPassword(r *http.Request, password string) (stri
 }
 
 func (g *DefaultGuard) Logout(r *http.Request) {
-	var tokens []string
-	for _, c := range r.Cookies() {
-		if c.Name == SessionCookieName && c.Value != "" {
-			tokens = append(tokens, c.Value)
-		}
-	}
-	if len(tokens) == 0 {
+	c, err := r.Cookie(SessionCookieName)
+	if err != nil || c.Value == "" {
 		return
 	}
 	g.mu.Lock()
-	for _, tok := range tokens {
-		delete(g.sessions, tok)
-	}
+	delete(g.sessions, c.Value)
 	g.mu.Unlock()
 }
 

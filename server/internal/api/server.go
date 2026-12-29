@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hub/server/internal/auth"
+	"hub/server/internal/automation"
 	"hub/server/internal/broker"
 	"hub/server/internal/model"
 	"hub/server/internal/registry"
@@ -33,6 +34,7 @@ type Server struct {
 	store    store.Store
 	guard    auth.Guard
 	registry registry.Registry
+	engine   automation.Engine
 	broker   broker.Broker
 	nowFn    func() int64
 	mux      *http.ServeMux
@@ -44,6 +46,7 @@ func NewServer(
 	st store.Store,
 	guard auth.Guard,
 	reg registry.Registry,
+	eng automation.Engine,
 	br broker.Broker,
 	nowFn func() int64,
 ) (*Server, error) {
@@ -66,6 +69,7 @@ func NewServer(
 		store:    st,
 		guard:    guard,
 		registry: reg,
+		engine:   eng,
 		broker:   br,
 		nowFn:    nowFn,
 		mux:      http.NewServeMux(),
@@ -179,6 +183,12 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/audit", s.requireAdmin(s.handleAudit))
 	s.mux.HandleFunc("PUT /api/ui", s.requireAdmin(s.handleSaveUI))
+
+	s.mux.HandleFunc("PUT /api/automations", s.requireAdmin(s.handleSaveAutomations))
+	s.mux.HandleFunc("GET /api/automations/runs", s.requireAdmin(s.handleActiveRuns))
+	s.mux.HandleFunc("DELETE /api/automations/runs", s.requireAdmin(s.handleCancelAllScenes))
+	s.mux.HandleFunc("POST /api/scenes/{id}/run", s.requireAdmin(s.handleRunScene))
+	s.mux.HandleFunc("DELETE /api/scenes/{id}/run", s.requireAdmin(s.handleCancelScene))
 
 	s.mux.HandleFunc("/api/apps/{id}", s.requireAdmin(s.handleAppRedirect))
 	s.mux.HandleFunc("/api/apps/{id}/{rest...}", s.requireAdmin(s.handleAppProxy))
@@ -327,9 +337,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dom := s.sessionCookieDomain(r)
-	if dom != "" {
-		http.SetCookie(w, auth.NewSessionCookie("", r.TLS != nil, -1))
-	}
 	http.SetCookie(w, auth.NewSessionCookieWithDomain(tok, dom, r.TLS != nil, int(auth.SessionTTL.Seconds())))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated":      true,
@@ -346,10 +353,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.guard.Logout(r)
-	http.SetCookie(w, auth.NewSessionCookie("", r.TLS != nil, -1))
-	if dom := s.sessionCookieDomain(r); dom != "" {
-		http.SetCookie(w, auth.NewSessionCookieWithDomain("", dom, r.TLS != nil, -1))
-	}
+	http.SetCookie(w, auth.NewSessionCookieWithDomain("", s.sessionCookieDomain(r), r.TLS != nil, -1))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -357,11 +361,16 @@ func (s *Server) buildSnapshot() map[string]any {
 	regSnap := s.registry.Snapshot()
 	auto, _ := s.store.LoadAutomations()
 	ui, _ := s.store.LoadUI()
+	runs := []automation.RunInfo{}
+	if s.engine != nil {
+		runs = s.engine.ActiveRuns()
+	}
 	return map[string]any{
 		"serverTimeMs": s.nowFn(),
 		"modules":      regSnap.Modules,
 		"loadErrors":   regSnap.LoadErrors,
 		"automations":  auto,
+		"activeRuns":   runs,
 		"ui":           ui,
 	}
 }
@@ -419,12 +428,20 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+
+	if s.engine != nil {
+		if err := s.engine.Reload(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+
 	_ = s.store.AppendAudit([]model.AuditEvent{{
 		TimestampMs: s.nowFn(),
 		Actor:       s.guard.ActorLabel(r),
 		Action:      "reload",
 		Outcome:     "applied",
-		Detail:      "Reloaded modules.d",
+		Detail:      "Reloaded modules.d and automations",
 	}})
 	s.broker.Publish(broker.Event{Type: "snapshot", Data: s.buildSnapshot()})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -464,7 +481,7 @@ func (s *Server) handleAddModule(w http.ResponseWriter, r *http.Request) {
 	_ = s.store.AppendAudit([]model.AuditEvent{{
 		TimestampMs: s.nowFn(),
 		Actor:       s.guard.ActorLabel(r),
-		ModuleID:    mod.ID,
+		ModuleId:    mod.Id,
 		Action:      "module_save",
 		Outcome:     "applied",
 		Detail:      mod.Endpoint,
@@ -486,7 +503,7 @@ func (s *Server) handleDeleteModule(w http.ResponseWriter, r *http.Request) {
 	_ = s.store.AppendAudit([]model.AuditEvent{{
 		TimestampMs: s.nowFn(),
 		Actor:       s.guard.ActorLabel(r),
-		ModuleID:    id,
+		ModuleId:    id,
 		Action:      "module_delete",
 		Outcome:     "applied",
 	}})
@@ -515,7 +532,7 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 	_ = s.store.AppendAudit([]model.AuditEvent{{
 		TimestampMs: s.nowFn(),
 		Actor:       actor,
-		ModuleID:    id,
+		ModuleId:    id,
 		Action:      "command",
 		Outcome:     res.Outcome,
 		Detail:      detail,
@@ -524,7 +541,7 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
-	moduleID := strings.TrimSpace(r.URL.Query().Get("module"))
+	moduleId := strings.TrimSpace(r.URL.Query().Get("module"))
 	limit := 80
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -537,7 +554,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	events, err := s.store.ReadAuditTail(moduleID, limit)
+	events, err := s.store.ReadAuditTail(moduleId, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -557,6 +574,100 @@ func (s *Server) handleSaveUI(w http.ResponseWriter, r *http.Request) {
 	}
 	s.broker.Publish(broker.Event{Type: "snapshot", Data: s.buildSnapshot()})
 	writeJSON(w, http.StatusOK, ui)
+}
+
+func (s *Server) handleSaveAutomations(w http.ResponseWriter, r *http.Request) {
+	var auto model.Automations
+	if err := decodeJSON(w, r, &auto); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if auto.Scenes == nil {
+		auto.Scenes = []model.Scene{}
+	}
+	if auto.Schedules == nil {
+		auto.Schedules = []model.Schedule{}
+	}
+	if auto.Rules == nil {
+		auto.Rules = []model.Rule{}
+	}
+	if err := automation.Validate(&auto); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.SaveAutomations(&auto); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.engine != nil {
+		if err := s.engine.Reload(); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	_ = s.store.AppendAudit([]model.AuditEvent{{
+		TimestampMs: s.nowFn(),
+		Actor:       s.guard.ActorLabel(r),
+		Action:      "automations_save",
+		Outcome:     "applied",
+		Detail:      fmt.Sprintf("%d scenes, %d schedules, %d rules", len(auto.Scenes), len(auto.Schedules), len(auto.Rules)),
+	}})
+	s.broker.Publish(broker.Event{Type: "snapshot", Data: s.buildSnapshot()})
+	writeJSON(w, http.StatusOK, auto)
+}
+
+func (s *Server) handleActiveRuns(w http.ResponseWriter, _ *http.Request) {
+	runs := []automation.RunInfo{}
+	if s.engine != nil {
+		runs = s.engine.ActiveRuns()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+func (s *Server) handleRunScene(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil {
+		writeError(w, http.StatusServiceUnavailable, "automation engine unavailable")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	info, err := s.engine.RunScene(r.Context(), id, s.guard.ActorLabel(r))
+	if errors.Is(err, automation.ErrSceneNotFound) {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleCancelScene(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil {
+		writeError(w, http.StatusServiceUnavailable, "automation engine unavailable")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	cancelled := s.engine.CancelScene(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled": cancelled})
+}
+
+func (s *Server) handleCancelAllScenes(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil {
+		writeError(w, http.StatusServiceUnavailable, "automation engine unavailable")
+		return
+	}
+	n := s.engine.CancelAll()
+	if n > 0 {
+		_ = s.store.AppendAudit([]model.AuditEvent{{
+			TimestampMs: s.nowFn(),
+			Actor:       s.guard.ActorLabel(r),
+			Action:      "scenes_cancel_all",
+			Outcome:     "applied",
+			Detail:      fmt.Sprintf("cancelled %d active run(s)", n),
+		}})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled": n})
 }
 
 func (s *Server) handleAppRedirect(w http.ResponseWriter, r *http.Request) {

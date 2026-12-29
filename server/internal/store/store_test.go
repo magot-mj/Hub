@@ -38,7 +38,7 @@ func TestModulesDFaultIsolation(t *testing.T) {
 	}
 
 	if err := st.SaveModule(model.ModuleConfig{
-		ID:       "desk-rgb",
+		Id:       "desk-rgb",
 		Class:    "device",
 		Endpoint: "http://127.0.0.1:9101",
 		Enabled:  true,
@@ -53,7 +53,7 @@ func TestModulesDFaultIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadModules returned fatal err: %v", err)
 	}
-	if len(mods) != 1 || mods[0].ID != "desk-rgb" {
+	if len(mods) != 1 || mods[0].Id != "desk-rgb" {
 		t.Fatalf("mods = %+v, want [desk-rgb]", mods)
 	}
 	if len(errs) != 1 || errs[0].File != "broken.json" {
@@ -68,9 +68,9 @@ func TestAuditAppendAndTail(t *testing.T) {
 	}
 
 	if err := st.AppendAudit([]model.AuditEvent{
-		{TimestampMs: 1, Actor: "hub:cli", ModuleID: "a", Action: "set", Outcome: "applied"},
-		{TimestampMs: 2, Actor: "hub:cli", ModuleID: "b", Action: "set", Outcome: "offline"},
-		{TimestampMs: 3, Actor: "hub:cli", ModuleID: "a", Action: "trigger", Outcome: "applied"},
+		{TimestampMs: 1, Actor: "hub:cli", ModuleId: "a", Action: "set", Outcome: "applied"},
+		{TimestampMs: 2, Actor: "hub:cli", ModuleId: "b", Action: "set", Outcome: "offline"},
+		{TimestampMs: 3, Actor: "hub:cli", ModuleId: "a", Action: "trigger", Outcome: "applied"},
 	}); err != nil {
 		t.Fatalf("AppendAudit: %v", err)
 	}

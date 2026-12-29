@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hub/server/internal/api"
 	"hub/server/internal/auth"
+	"hub/server/internal/automation"
 	"hub/server/internal/broker"
 	"hub/server/internal/cli"
 	"hub/server/internal/registry"
@@ -17,9 +18,10 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unsafe"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -83,7 +85,9 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 
 	br := broker.New()
 	mgr := registry.NewManager(st, br)
-	srv, err := api.NewServer(cfg, st, guard, mgr, br, nil)
+	eng := automation.NewManager(st, mgr, br, cfg.Timezone, nil)
+	mgr.SetStateChangeHandler(eng.OnStateChange)
+	srv, err := api.NewServer(cfg, st, guard, mgr, eng, br, nil)
 	if err != nil {
 		return err
 	}
@@ -96,6 +100,11 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	}
 	defer mgr.Stop()
 
+	if err := eng.Start(ctx); err != nil {
+		return err
+	}
+	defer eng.Stop()
+
 	sighup := make(chan os.Signal, 1)
 	signal.Notify(sighup, syscall.SIGHUP)
 	defer signal.Stop(sighup)
@@ -106,7 +115,10 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 				return
 			case <-sighup:
 				if err := mgr.Reload(); err != nil {
-					fmt.Fprintln(stderr, "SIGHUP reload error:", err)
+					fmt.Fprintln(stderr, "SIGHUP module reload error:", err)
+				}
+				if err := eng.Reload(); err != nil {
+					fmt.Fprintln(stderr, "SIGHUP automation reload error:", err)
 				}
 			}
 		}
@@ -137,13 +149,18 @@ func runPassword(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 		return err
 	}
 
-	fmt.Fprint(stdout, "Enter new admin password (min 8 chars): ")
-	rd := bufio.NewReader(stdin)
-	line, err := rd.ReadString('\n')
-	if err != nil && len(line) == 0 {
+	pw1, err := readSecretLine(stdin, stdout, "Enter new admin password (min 8 chars): ")
+	if err != nil {
 		return err
 	}
-	hash, err := auth.HashPassword(strings.TrimRight(line, "\r\n"))
+	pw2, err := readSecretLine(stdin, stdout, "Confirm new admin password: ")
+	if err != nil {
+		return err
+	}
+	if pw1 != pw2 {
+		return fmt.Errorf("passwords do not match")
+	}
+	hash, err := auth.HashPassword(pw1)
 	if err != nil {
 		return err
 	}
@@ -153,6 +170,28 @@ func runPassword(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 	}
 	fmt.Fprintln(stdout, "Updated admin password in config.json")
 	return nil
+}
+
+func readSecretLine(stdin io.Reader, stdout io.Writer, prompt string) (string, error) {
+	fmt.Fprint(stdout, prompt)
+	if f, ok := stdin.(*os.File); ok {
+		var oldTerm syscall.Termios
+		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&oldTerm))); errno == 0 {
+			noEcho := oldTerm
+			noEcho.Lflag &^= syscall.ECHO
+			_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCSETS, uintptr(unsafe.Pointer(&noEcho)))
+			defer func() {
+				_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCSETS, uintptr(unsafe.Pointer(&oldTerm)))
+				fmt.Fprintln(stdout)
+			}()
+		}
+	}
+	rd := bufio.NewReader(stdin)
+	line, err := rd.ReadString('\n')
+	if err != nil && len(line) == 0 {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
 }
 
 func defaultDataDir() string {

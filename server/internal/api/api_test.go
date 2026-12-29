@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"hub/server/internal/auth"
+	"hub/server/internal/automation"
 	"hub/server/internal/broker"
 	"hub/server/internal/model"
 	"hub/server/internal/registry"
@@ -47,16 +48,22 @@ func newTestAPI(t *testing.T) (*Server, *store.JSONStore, *broker.HubBroker, *re
 	})
 	br := broker.New()
 	mgr := registry.NewManager(st, br)
+	eng := automation.NewManager(st, mgr, br, cfg.Timezone, nil)
+	mgr.SetStateChangeHandler(eng.OnStateChange)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
 		cancel()
+		eng.Stop()
 		mgr.Stop()
 	})
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatalf("registry Start: %v", err)
 	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("automation Start: %v", err)
+	}
 
-	srv, err := NewServer(cfg, st, guard, mgr, br, func() int64 { return 1700000000000 })
+	srv, err := NewServer(cfg, st, guard, mgr, eng, br, func() int64 { return 1700000000000 })
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -115,7 +122,7 @@ func TestClassBProxyStripsSpoofedActorAndInjectsVerified(t *testing.T) {
 
 	srv, st, _, mgr := newTestAPI(t)
 	if err := st.SaveModule(model.ModuleConfig{
-		ID:       "netlock",
+		Id:       "netlock",
 		Class:    "app",
 		Endpoint: upstream.URL,
 		UIMode:   "esmodule",
@@ -209,7 +216,7 @@ func TestModuleAddCommandAndAudit(t *testing.T) {
 	devSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/manifest":
-			_ = json.NewEncoder(w).Encode(model.Manifest{ID: "lamp", Name: "Lamp"})
+			_ = json.NewEncoder(w).Encode(model.Manifest{Id: "lamp", Name: "Lamp"})
 		case "/state":
 			_ = json.NewEncoder(w).Encode(model.State{Values: map[string]any{"power": false}})
 		case "/events":
@@ -229,7 +236,7 @@ func TestModuleAddCommandAndAudit(t *testing.T) {
 	srv, _, _, _ := newTestAPI(t)
 	h := srv.Handler()
 
-	addBody, _ := json.Marshal(model.ModuleConfig{ID: "lamp", Class: "device", Endpoint: devSrv.URL, Enabled: true})
+	addBody, _ := json.Marshal(model.ModuleConfig{Id: "lamp", Class: "device", Endpoint: devSrv.URL, Enabled: true})
 	addReq := httptest.NewRequest(http.MethodPost, "/api/modules", bytes.NewReader(addBody))
 	addReq.RemoteAddr = loopbackPeer
 	addRec := httptest.NewRecorder()
@@ -291,7 +298,7 @@ func TestVhostRoutingRedirectAndSessionAuth(t *testing.T) {
 	guard.SetPasswordHash(pwHash)
 	br := broker.New()
 	mgr := registry.NewManager(st, br)
-	srv, err := NewServer(cfg, st, guard, mgr, br, func() int64 { return 1700000000000 })
+	srv, err := NewServer(cfg, st, guard, mgr, nil, br, func() int64 { return 1700000000000 })
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -338,34 +345,14 @@ func TestVhostRoutingRedirectAndSessionAuth(t *testing.T) {
 		t.Fatalf("login = %d body=%s", loginRec.Code, loginRec.Body.String())
 	}
 	cookies := loginRec.Result().Cookies()
-	var sessCookie, clearCookie *http.Cookie
+	var sessCookie *http.Cookie
 	for _, c := range cookies {
-		if c.Name != auth.SessionCookieName {
-			continue
-		}
-		if c.Domain == "" && c.MaxAge < 0 {
-			clearCookie = c
-		} else if c.Domain == "mgt.home" && c.Value != "" {
+		if c.Name == auth.SessionCookieName && c.Domain == "mgt.home" && c.Value != "" {
 			sessCookie = c
 		}
 	}
-	if clearCookie == nil {
-		t.Fatalf("expected clearing host-only cookie in %+v", cookies)
-	}
 	if sessCookie == nil || sessCookie.Domain != "mgt.home" {
 		t.Fatalf("session cookie = %+v, want Domain=mgt.home", sessCookie)
-	}
-
-	// Duplicate hub_session cookies (stale host-only first, valid domain cookie second) still authenticate.
-	dupReq := httptest.NewRequest(http.MethodGet, "/api/snapshot", nil)
-	dupReq.Host = "hub.mgt.home"
-	dupReq.RemoteAddr = phonePeer
-	dupReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "stale-old-token"})
-	dupReq.AddCookie(sessCookie)
-	dupRec := httptest.NewRecorder()
-	h.ServeHTTP(dupRec, dupReq)
-	if dupRec.Code != http.StatusOK {
-		t.Fatalf("duplicate cookie snapshot = %d body=%s", dupRec.Code, dupRec.Body.String())
 	}
 
 	// Session cookie works on files.mgt.home for GET and same-origin POST without X-Hub-UI.
@@ -406,5 +393,99 @@ func TestVhostRoutingRedirectAndSessionAuth(t *testing.T) {
 	h.ServeHTTP(csrfRec, csrfReq)
 	if csrfRec.Code != http.StatusForbidden {
 		t.Fatalf("vhost cross-origin POST = %d, want 403", csrfRec.Code)
+	}
+}
+
+func TestAutomationsSaveRunAndCancelAPI(t *testing.T) {
+	devSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest":
+			_ = json.NewEncoder(w).Encode(model.Manifest{Id: "lamp", Name: "Lamp"})
+		case "/state":
+			_ = json.NewEncoder(w).Encode(model.State{Values: map[string]any{"power": false}})
+		case "/events":
+			http.NotFound(w, r)
+		case "/command":
+			var req model.CommandRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(model.CommandResult{
+				Ok:      true,
+				Outcome: "applied",
+				State:   model.State{Values: map[string]any{req.Entity: req.Value}},
+			})
+		}
+	}))
+	defer devSrv.Close()
+
+	srv, st, _, mgr := newTestAPI(t)
+	_ = st.SaveModule(model.ModuleConfig{Id: "lamp", Class: "device", Endpoint: devSrv.URL, Enabled: true})
+	_ = mgr.Reload()
+	h := srv.Handler()
+
+	// Invalid schedule time -> 400
+	badReq := httptest.NewRequest(http.MethodPut, "/api/automations", strings.NewReader(`{"schedules":[{"id":"s1","days":[1],"time":"99:00","target":"lamp.power"}]}`))
+	badReq.RemoteAddr = loopbackPeer
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("bad PUT /api/automations = %d, want 400", badRec.Code)
+	}
+
+	// Valid timed scene -> 200
+	goodBody := `{"scenes":[{"id":"evening","name":"Evening","steps":[{"target":"lamp.power","value":true,"delayMs":0},{"target":"lamp.brightness","value":40,"delayMs":60000}]}]}`
+	putReq := httptest.NewRequest(http.MethodPut, "/api/automations", strings.NewReader(goodBody))
+	putReq.RemoteAddr = loopbackPeer
+	putRec := httptest.NewRecorder()
+	h.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/automations = %d body=%s", putRec.Code, putRec.Body.String())
+	}
+
+	// Run scene -> step 0 applied, step 1 waiting -> 1 active run
+	runReq := httptest.NewRequest(http.MethodPost, "/api/scenes/evening/run", nil)
+	runReq.RemoteAddr = trustedPeer
+	runRec := httptest.NewRecorder()
+	h.ServeHTTP(runRec, runReq)
+	if runRec.Code != http.StatusOK || !strings.Contains(runRec.Body.String(), `"completedSteps":1`) {
+		t.Fatalf("POST run = %d body=%s", runRec.Code, runRec.Body.String())
+	}
+
+	// GET active runs -> 1 run
+	runsReq := httptest.NewRequest(http.MethodGet, "/api/automations/runs", nil)
+	runsReq.RemoteAddr = loopbackPeer
+	runsRec := httptest.NewRecorder()
+	h.ServeHTTP(runsRec, runsReq)
+	if runsRec.Code != http.StatusOK || !strings.Contains(runsRec.Body.String(), `"sceneId":"evening"`) {
+		t.Fatalf("GET runs = %d body=%s", runsRec.Code, runsRec.Body.String())
+	}
+
+	// Per-scene cancel -> cancelled: true
+	canReq := httptest.NewRequest(http.MethodDelete, "/api/scenes/evening/run", nil)
+	canReq.RemoteAddr = loopbackPeer
+	canRec := httptest.NewRecorder()
+	h.ServeHTTP(canRec, canReq)
+	if canRec.Code != http.StatusOK || !strings.Contains(canRec.Body.String(), `"cancelled":true`) {
+		t.Fatalf("DELETE scene run = %d body=%s", canRec.Code, canRec.Body.String())
+	}
+
+	// Re-run then global cancel-all -> cancelled: 1
+	rerunReq := httptest.NewRequest(http.MethodPost, "/api/scenes/evening/run", nil)
+	rerunReq.RemoteAddr = loopbackPeer
+	h.ServeHTTP(httptest.NewRecorder(), rerunReq)
+	allReq := httptest.NewRequest(http.MethodDelete, "/api/automations/runs", nil)
+	allReq.RemoteAddr = loopbackPeer
+	allRec := httptest.NewRecorder()
+	h.ServeHTTP(allRec, allReq)
+	if allRec.Code != http.StatusOK || !strings.Contains(allRec.Body.String(), `"cancelled":1`) {
+		t.Fatalf("DELETE all runs = %d body=%s", allRec.Code, allRec.Body.String())
+	}
+
+	// Missing scene -> 404
+	missReq := httptest.NewRequest(http.MethodPost, "/api/scenes/nope/run", nil)
+	missReq.RemoteAddr = loopbackPeer
+	missRec := httptest.NewRecorder()
+	h.ServeHTTP(missRec, missReq)
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("missing scene = %d, want 404", missRec.Code)
 	}
 }

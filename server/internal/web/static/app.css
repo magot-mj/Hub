@@ -657,3 +657,187 @@ html, body {
   color: var(--danger-fg);
   border-color: var(--danger);
 }
+
+.hub-toast.warn {
+  background: var(--surface-hi);
+  color: var(--text);
+  border-color: var(--warn);
+  border-left: 3px solid var(--warn);
+}
+
+/* Automations & Running Scenes */
+.scene-pill.running {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+.scene-pill.cancel-all {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+  color: var(--danger-fg);
+}
+
+.auto-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--outline);
+}
+.auto-row:last-child { border-bottom: 0; }
+
+.auto-num { width: 72px; }
+.auto-capture-sel { width: auto; padding: 5px 10px; font-size: 12px; }
+
+.auto-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(110px, 1fr));
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.auto-picker-grid.no-val {
+  grid-template-columns: repeat(2, minmax(110px, 1fr));
+}
+.auto-step-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.auto-color-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.auto-color-wrap .color-input { flex-shrink: 0; height: 34px; width: 34px; }
+.auto-pair-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+}
+
+/* Single-Box Progressive Drill-Down Popover */
+.drill-wrap {
+  position: relative;
+  min-width: 0;
+}
+.drill-input {
+  cursor: pointer;
+}
+.drill-input:focus {
+  cursor: text;
+}
+.drill-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  min-width: 190px;
+  max-height: 260px;
+  overflow-y: auto;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  background: var(--surface-hi);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-pill);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+}
+.drill-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--outline);
+}
+.drill-back {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--accent-fg);
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.drill-back:hover { background: var(--accent-bg); }
+.drill-crumb {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drill-item {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.drill-item:hover { background: var(--surface-input); }
+.drill-item.active {
+  background: var(--accent-bg);
+  color: var(--accent-fg);
+}
+.drill-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drill-chevron, .drill-sub {
+  font-size: 11px;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+.drill-empty {
+  padding: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .auto-picker-grid, .auto-picker-grid.no-val { grid-template-columns: 1fr; width: 100%; }
+}
+
+.day-pill {
+  appearance: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--outline);
+  background: var(--surface-input);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.day-pill.active {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}

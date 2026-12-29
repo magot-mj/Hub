@@ -21,7 +21,7 @@ func TestFilesStatsEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &mf); err != nil {
 		t.Fatalf("manifest json: %v", err)
 	}
-	if mf.ID != "files" || len(mf.Entities) != 4 {
+	if mf.Id != "files" || len(mf.Entities) != 4 {
 		t.Fatalf("unexpected manifest: %+v", mf)
 	}
 

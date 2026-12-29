@@ -20,7 +20,7 @@ type ServerConfig struct {
 }
 
 type ModuleConfig struct {
-	ID             string `json:"id"`
+	Id             string `json:"id"`
 	Class          string `json:"class"` // "device" (Class A) or "app" (Class B)
 	Name           string `json:"name,omitempty"`
 	Endpoint       string `json:"endpoint"`
@@ -35,7 +35,7 @@ type ModuleConfig struct {
 
 type ModuleLoadError struct {
 	File  string `json:"file"`
-	ID    string `json:"id,omitempty"`
+	Id    string `json:"id,omitempty"`
 	Error string `json:"error"`
 }
 
@@ -54,7 +54,7 @@ type EnumOption struct {
 }
 
 type Entity struct {
-	ID          string       `json:"id"`
+	Id          string       `json:"id"`
 	Label       string       `json:"label"`
 	Type        string       `json:"type"`   // bool | number | enum | string | trigger
 	Access      string       `json:"access"` // ro | rw | wo
@@ -72,10 +72,11 @@ type Entity struct {
 	MaxLen      int          `json:"maxLen,omitempty"`
 	Confirm     bool         `json:"confirm,omitempty"`
 	VisibleWhen *VisibleWhen `json:"visibleWhen,omitempty"`
+	PathLabels  []string     `json:"pathLabels,omitempty"`
 }
 
 type Manifest struct {
-	ID       string   `json:"id"`
+	Id       string   `json:"id"`
 	Name     string   `json:"name"`
 	Group    string   `json:"group,omitempty"`
 	Entities []Entity `json:"entities"`
@@ -106,19 +107,19 @@ type SceneStep struct {
 }
 
 type Scene struct {
-	ID    string      `json:"id"`
+	Id    string      `json:"id"`
 	Name  string      `json:"name"`
 	Steps []SceneStep `json:"steps"`
 }
 
 type Schedule struct {
-	ID       string `json:"id"`
+	Id       string `json:"id"`
 	Name     string `json:"name"`
 	Enabled  bool   `json:"enabled"`
 	Days     []int  `json:"days"` // ISO weekday: 1=Mon .. 7=Sun
 	Time     string `json:"time"` // "HH:MM"
 	Timezone string `json:"timezone,omitempty"`
-	SceneID  string `json:"sceneId,omitempty"`
+	SceneId  string `json:"sceneId,omitempty"`
 	Target   string `json:"target,omitempty"`
 	Value    any    `json:"value,omitempty"`
 }
@@ -133,7 +134,7 @@ type RuleGuard struct {
 }
 
 type Rule struct {
-	ID          string      `json:"id"`
+	Id          string      `json:"id"`
 	Name        string      `json:"name"`
 	Enabled     bool        `json:"enabled"`
 	WhenEntity  string      `json:"whenEntity"`
@@ -142,7 +143,7 @@ type Rule struct {
 	ForMs       int64       `json:"forMs,omitempty"`
 	CooldownMs  int64       `json:"cooldownMs,omitempty"`
 	Guards      []RuleGuard `json:"guards,omitempty"`
-	ThenSceneID string      `json:"thenSceneId,omitempty"`
+	ThenSceneId string      `json:"thenSceneId,omitempty"`
 	ThenSteps   []SceneStep `json:"thenSteps,omitempty"`
 }
 
@@ -165,7 +166,7 @@ type UIConfig struct {
 type AuditEvent struct {
 	TimestampMs int64  `json:"timestampMs"`
 	Actor       string `json:"actor"`
-	ModuleID    string `json:"moduleId,omitempty"`
+	ModuleId    string `json:"moduleId,omitempty"`
 	Action      string `json:"action"`
 	Outcome     string `json:"outcome"` // applied | queued | rejected | offline | error
 	Detail      string `json:"detail,omitempty"`

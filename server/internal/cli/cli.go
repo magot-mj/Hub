@@ -55,6 +55,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		err = c.cmdSet(rest[1:], stdout)
 	case "trigger":
 		err = c.cmdTrigger(rest[1:], stdout)
+	case "scene":
+		err = c.cmdScene(rest[1:], stdout)
 	case "audit":
 		err = c.cmdAudit(rest[1:], stdout, stderr)
 	case "help", "-h", "--help":
@@ -91,9 +93,9 @@ func (c *client) cmdStatus(w io.Writer) error {
 			st = "online"
 		}
 		if m.LastError != "" && !m.Online {
-			fmt.Fprintf(w, "  %-16s %-7s %-8s %s (%s)\n", m.Config.ID, m.Config.Class, st, m.Config.Endpoint, m.LastError)
+			fmt.Fprintf(w, "  %-16s %-7s %-8s %s (%s)\n", m.Config.Id, m.Config.Class, st, m.Config.Endpoint, m.LastError)
 		} else {
-			fmt.Fprintf(w, "  %-16s %-7s %-8s %s\n", m.Config.ID, m.Config.Class, st, m.Config.Endpoint)
+			fmt.Fprintf(w, "  %-16s %-7s %-8s %s\n", m.Config.Id, m.Config.Class, st, m.Config.Endpoint)
 		}
 	}
 	for _, le := range snap.LoadErrors {
@@ -150,7 +152,7 @@ func (c *client) cmdModule(args []string, stdout, stderr io.Writer) error {
 			fmt.Fprintf(stdout, "Probed %q (%d entities)\n", mf.Name, len(mf.Entities))
 		}
 		mod := model.ModuleConfig{
-			ID:             id,
+			Id:             id,
 			Class:          *class,
 			Name:           *name,
 			Endpoint:       *ep,
@@ -184,8 +186,8 @@ func (c *client) cmdSet(args []string, stdout io.Writer) error {
 	if len(args) != 2 {
 		return errors.New("usage: hub ctl set <module>.<entity> <value>")
 	}
-	modID, entID, ok := strings.Cut(args[0], ".")
-	if !ok || modID == "" || entID == "" {
+	modId, entId, ok := strings.Cut(args[0], ".")
+	if !ok || modId == "" || entId == "" {
 		return errors.New("target must be <module>.<entity>")
 	}
 	var val any
@@ -193,8 +195,8 @@ func (c *client) cmdSet(args []string, stdout io.Writer) error {
 		val = args[1]
 	}
 	var res model.CommandResult
-	if err := c.do(http.MethodPost, "/api/modules/"+url.PathEscape(modID)+"/command", model.CommandRequest{
-		Entity: entID,
+	if err := c.do(http.MethodPost, "/api/modules/"+url.PathEscape(modId)+"/command", model.CommandRequest{
+		Entity: entId,
 		Value:  val,
 	}, &res); err != nil {
 		return err
@@ -207,18 +209,84 @@ func (c *client) cmdTrigger(args []string, stdout io.Writer) error {
 	if len(args) != 1 {
 		return errors.New("usage: hub ctl trigger <module>.<entity>")
 	}
-	modID, entID, ok := strings.Cut(args[0], ".")
-	if !ok || modID == "" || entID == "" {
+	modId, entId, ok := strings.Cut(args[0], ".")
+	if !ok || modId == "" || entId == "" {
 		return errors.New("target must be <module>.<entity>")
 	}
 	var res model.CommandResult
-	if err := c.do(http.MethodPost, "/api/modules/"+url.PathEscape(modID)+"/command", model.CommandRequest{
-		Entity: entID,
+	if err := c.do(http.MethodPost, "/api/modules/"+url.PathEscape(modId)+"/command", model.CommandRequest{
+		Entity: entId,
 	}, &res); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "%s (%s)\n", res.Outcome, res.Reason)
 	return nil
+}
+
+func (c *client) cmdScene(args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("usage: hub ctl scene <list|run|cancel|cancel-all> [id]")
+	}
+	switch args[0] {
+	case "list":
+		var snap struct {
+			Automations model.Automations `json:"automations"`
+			ActiveRuns  []struct {
+				SceneId        string `json:"sceneId"`
+				CompletedSteps int    `json:"completedSteps"`
+				TotalSteps     int    `json:"totalSteps"`
+			} `json:"activeRuns"`
+		}
+		if err := c.do(http.MethodGet, "/api/snapshot", nil, &snap); err != nil {
+			return err
+		}
+		running := map[string]string{}
+		for _, r := range snap.ActiveRuns {
+			running[r.SceneId] = fmt.Sprintf(" [running %d/%d]", r.CompletedSteps, r.TotalSteps)
+		}
+		fmt.Fprintf(stdout, "Scenes: %d\n", len(snap.Automations.Scenes))
+		for _, sc := range snap.Automations.Scenes {
+			fmt.Fprintf(stdout, "  %-18s %-22s %d step(s)%s\n", sc.Id, sc.Name, len(sc.Steps), running[sc.Id])
+		}
+		return nil
+	case "run":
+		if len(args) != 2 {
+			return errors.New("usage: hub ctl scene run <id>")
+		}
+		var info struct {
+			SceneId        string `json:"sceneId"`
+			CompletedSteps int    `json:"completedSteps"`
+			TotalSteps     int    `json:"totalSteps"`
+		}
+		if err := c.do(http.MethodPost, "/api/scenes/"+url.PathEscape(args[1])+"/run", nil, &info); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Scene %q: %d/%d step(s) done\n", info.SceneId, info.CompletedSteps, info.TotalSteps)
+		return nil
+	case "cancel":
+		if len(args) != 2 {
+			return errors.New("usage: hub ctl scene cancel <id>")
+		}
+		var res struct {
+			Cancelled bool `json:"cancelled"`
+		}
+		if err := c.do(http.MethodDelete, "/api/scenes/"+url.PathEscape(args[1])+"/run", nil, &res); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Cancelled %q: %v\n", args[1], res.Cancelled)
+		return nil
+	case "cancel-all":
+		var res struct {
+			Cancelled int `json:"cancelled"`
+		}
+		if err := c.do(http.MethodDelete, "/api/automations/runs", nil, &res); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Cancelled %d active scene run(s)\n", res.Cancelled)
+		return nil
+	default:
+		return fmt.Errorf("unknown scene subcommand %q", args[0])
+	}
 }
 
 func (c *client) cmdAudit(args []string, stdout, stderr io.Writer) error {
@@ -241,7 +309,7 @@ func (c *client) cmdAudit(args []string, stdout, stderr io.Writer) error {
 	}
 	for _, ev := range resp.Events {
 		ts := time.UnixMilli(ev.TimestampMs).Format("01-02 15:04:05")
-		fmt.Fprintf(stdout, "%s  %-18s %-12s %-10s %-8s %s\n", ts, ev.Actor, ev.ModuleID, ev.Action, ev.Outcome, ev.Detail)
+		fmt.Fprintf(stdout, "%s  %-18s %-12s %-10s %-8s %s\n", ts, ev.Actor, ev.ModuleId, ev.Action, ev.Outcome, ev.Detail)
 	}
 	return nil
 }
@@ -298,5 +366,5 @@ func envOr(key, fallback string) string {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: hub ctl [--url URL] <status|reload|module|set|trigger|audit> ...")
+	fmt.Fprintln(w, "Usage: hub ctl [--url URL] <status|reload|module|set|trigger|scene|audit> ...")
 }

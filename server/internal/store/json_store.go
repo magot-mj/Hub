@@ -17,10 +17,10 @@ import (
 	"sync"
 )
 
-var validModuleIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+var validModuleIdRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 
-func IsValidModuleID(id string) bool {
-	return validModuleIDRe.MatchString(id)
+func IsValidModuleId(id string) bool {
+	return validModuleIdRe.MatchString(id)
 }
 
 type JSONStore struct {
@@ -127,14 +127,14 @@ func (s *JSONStore) LoadModules() ([]model.ModuleConfig, []model.ModuleLoadError
 			continue
 		}
 		if err := validateModuleConfig(&m); err != nil {
-			errs = append(errs, model.ModuleLoadError{File: e.Name(), ID: m.ID, Error: err.Error()})
+			errs = append(errs, model.ModuleLoadError{File: e.Name(), Id: m.Id, Error: err.Error()})
 			continue
 		}
-		if seen[m.ID] {
-			errs = append(errs, model.ModuleLoadError{File: e.Name(), ID: m.ID, Error: "duplicate module id"})
+		if seen[m.Id] {
+			errs = append(errs, model.ModuleLoadError{File: e.Name(), Id: m.Id, Error: "duplicate module id"})
 			continue
 		}
-		seen[m.ID] = true
+		seen[m.Id] = true
 		mods = append(mods, m)
 	}
 	return mods, errs, nil
@@ -146,11 +146,11 @@ func (s *JSONStore) SaveModule(mod model.ModuleConfig) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return writeJSONAtomic(filepath.Join(s.modulesDir, mod.ID+".json"), mod)
+	return writeJSONAtomic(filepath.Join(s.modulesDir, mod.Id+".json"), mod)
 }
 
 func (s *JSONStore) DeleteModule(id string) error {
-	if !IsValidModuleID(id) {
+	if !IsValidModuleId(id) {
 		return errors.New("invalid module id")
 	}
 	s.mu.Lock()
@@ -251,7 +251,7 @@ func (s *JSONStore) AppendAudit(events []model.AuditEvent) error {
 	return nil
 }
 
-func (s *JSONStore) ReadAuditTail(moduleID string, limit int) ([]model.AuditEvent, error) {
+func (s *JSONStore) ReadAuditTail(moduleId string, limit int) ([]model.AuditEvent, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -279,7 +279,7 @@ func (s *JSONStore) ReadAuditTail(moduleID string, limit int) ([]model.AuditEven
 		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
 			continue
 		}
-		if moduleID != "" && ev.ModuleID != moduleID {
+		if moduleId != "" && ev.ModuleId != moduleId {
 			continue
 		}
 		out = append(out, ev)
@@ -294,11 +294,11 @@ func (s *JSONStore) ReadAuditTail(moduleID string, limit int) ([]model.AuditEven
 }
 
 func validateModuleConfig(m *model.ModuleConfig) error {
-	m.ID = strings.TrimSpace(m.ID)
+	m.Id = strings.TrimSpace(m.Id)
 	m.Class = strings.TrimSpace(m.Class)
 	m.Endpoint = strings.TrimSpace(m.Endpoint)
-	if !IsValidModuleID(m.ID) {
-		return fmt.Errorf("invalid module id %q", m.ID)
+	if !IsValidModuleId(m.Id) {
+		return fmt.Errorf("invalid module id %q", m.Id)
 	}
 	if m.Class == "" {
 		m.Class = "device"

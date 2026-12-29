@@ -17,5 +17,5 @@ type Store interface {
 	SaveUI(ui *model.UIConfig) error
 
 	AppendAudit(events []model.AuditEvent) error
-	ReadAuditTail(moduleID string, limit int) ([]model.AuditEvent, error)
+	ReadAuditTail(moduleId string, limit int) ([]model.AuditEvent, error)
 }

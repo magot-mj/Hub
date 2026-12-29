@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -20,9 +21,10 @@ import (
 )
 
 const (
-	DefaultDialTimeout    = 1500 * time.Millisecond
-	DefaultRequestTimeout = 3 * time.Second
-	DefaultHistoryCap     = 120
+	DefaultDialTimeout     = 1500 * time.Millisecond
+	DefaultRequestTimeout  = 3 * time.Second
+	DefaultHistoryCap      = 120
+	DefaultManifestRefresh = 60 * time.Second
 )
 
 var errSSENotSupported = errors.New("sse not supported")
@@ -47,7 +49,7 @@ type RegistrySnapshot struct {
 	LoadErrors []model.ModuleLoadError `json:"loadErrors,omitempty"`
 }
 
-type StateChangeHandler func(moduleID string, prev, curr model.State)
+type StateChangeHandler func(moduleId string, prev, curr model.State)
 
 type Registry interface {
 	Start(ctx context.Context) error
@@ -56,27 +58,29 @@ type Registry interface {
 	Snapshot() RegistrySnapshot
 	GetModule(id string) (ModuleSnapshot, bool)
 	Probe(ctx context.Context, endpoint, bearerToken string) (*model.Manifest, error)
-	Command(ctx context.Context, moduleID string, req model.CommandRequest) (model.CommandResult, error)
+	Command(ctx context.Context, moduleId string, req model.CommandRequest) (model.CommandResult, error)
 	SetStateChangeHandler(fn StateChangeHandler)
 }
 
 type moduleRuntime struct {
-	cfg        model.ModuleConfig
-	manifest   *model.Manifest
-	state      model.State
-	history    map[string][]Sample
-	online     bool
-	lastSeenMs int64
-	lastError  string
+	cfg          model.ModuleConfig
+	manifest     *model.Manifest
+	manifestAtMs int64
+	state        model.State
+	history      map[string][]Sample
+	online       bool
+	lastSeenMs   int64
+	lastError    string
 }
 
 type Manager struct {
-	store          store.Store
-	broker         broker.Broker
-	dialTimeout    time.Duration
-	requestTimeout time.Duration
-	historyCap     int
-	nowFn          func() int64
+	store           store.Store
+	broker          broker.Broker
+	dialTimeout     time.Duration
+	requestTimeout  time.Duration
+	historyCap      int
+	manifestRefresh time.Duration
+	nowFn           func() int64
 
 	mu       sync.RWMutex
 	modules  map[string]*moduleRuntime
@@ -91,13 +95,14 @@ type Manager struct {
 
 func NewManager(st store.Store, br broker.Broker) *Manager {
 	return &Manager{
-		store:          st,
-		broker:         br,
-		dialTimeout:    DefaultDialTimeout,
-		requestTimeout: DefaultRequestTimeout,
-		historyCap:     DefaultHistoryCap,
-		nowFn:          func() int64 { return time.Now().UnixMilli() },
-		modules:        make(map[string]*moduleRuntime),
+		store:           st,
+		broker:          br,
+		dialTimeout:     DefaultDialTimeout,
+		requestTimeout:  DefaultRequestTimeout,
+		historyCap:      DefaultHistoryCap,
+		manifestRefresh: DefaultManifestRefresh,
+		nowFn:           func() int64 { return time.Now().UnixMilli() },
+		modules:         make(map[string]*moduleRuntime),
 	}
 }
 
@@ -113,6 +118,12 @@ func (m *Manager) SetTimeouts(dial, req time.Duration) {
 func (m *Manager) SetHistoryCap(cap int) {
 	if cap > 0 {
 		m.historyCap = cap
+	}
+}
+
+func (m *Manager) SetManifestRefresh(d time.Duration) {
+	if d > 0 {
+		m.manifestRefresh = d
 	}
 }
 
@@ -159,7 +170,7 @@ func (m *Manager) Reload() error {
 
 	next := make(map[string]*moduleRuntime, len(mods))
 	for _, cfg := range mods {
-		next[cfg.ID] = &moduleRuntime{
+		next[cfg.Id] = &moduleRuntime{
 			cfg:     cfg,
 			state:   model.State{Values: map[string]any{}},
 			history: map[string][]Sample{},
@@ -229,15 +240,15 @@ func (m *Manager) Probe(ctx context.Context, endpoint, bearerToken string) (*mod
 	if err := doGetJSON(ctx, client, baseURL+"/manifest", bearerToken, &manifest); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(manifest.ID) == "" {
+	if strings.TrimSpace(manifest.Id) == "" {
 		return nil, errors.New("manifest missing id")
 	}
 	return &manifest, nil
 }
 
-func (m *Manager) Command(ctx context.Context, moduleID string, req model.CommandRequest) (model.CommandResult, error) {
+func (m *Manager) Command(ctx context.Context, moduleId string, req model.CommandRequest) (model.CommandResult, error) {
 	m.mu.RLock()
-	rt, ok := m.modules[moduleID]
+	rt, ok := m.modules[moduleId]
 	if !ok {
 		m.mu.RUnlock()
 		return model.CommandResult{Ok: false, Outcome: "rejected", Reason: "module not found"}, errors.New("module not found")
@@ -272,7 +283,7 @@ func (m *Manager) Command(ctx context.Context, moduleID string, req model.Comman
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		m.markOffline(cfg.ID, err.Error())
+		m.markOffline(cfg.Id, err.Error())
 		return model.CommandResult{Ok: false, Outcome: "offline", Reason: err.Error(), State: curState}, nil
 	}
 	defer resp.Body.Close()
@@ -282,7 +293,7 @@ func (m *Manager) Command(ctx context.Context, moduleID string, req model.Comman
 		return model.CommandResult{Ok: false, Outcome: "rejected", Reason: "invalid module response", State: curState}, err
 	}
 	if res.State.Values != nil {
-		m.applyState(cfg.ID, res.State)
+		m.applyState(cfg.Id, res.State)
 	}
 	return res, nil
 }
@@ -307,7 +318,7 @@ func (m *Manager) runWorker(ctx context.Context, cfg model.ModuleConfig) {
 
 		client, baseURL, err := m.newHTTPClient(endpoint, m.requestTimeout)
 		if err != nil {
-			m.markOffline(cfg.ID, err.Error())
+			m.markOffline(cfg.Id, err.Error())
 			if !sleepCtx(ctx, pollInterval) {
 				return
 			}
@@ -315,7 +326,7 @@ func (m *Manager) runWorker(ctx context.Context, cfg model.ModuleConfig) {
 		}
 
 		if err := m.syncManifestAndState(ctx, client, baseURL, cfg); err != nil {
-			m.markOffline(cfg.ID, err.Error())
+			m.markOffline(cfg.Id, err.Error())
 			if !sleepCtx(ctx, pollInterval) {
 				return
 			}
@@ -327,7 +338,7 @@ func (m *Manager) runWorker(ctx context.Context, cfg model.ModuleConfig) {
 			if errors.Is(err, errSSENotSupported) {
 				sseSupported = false
 			} else if err != nil && ctx.Err() == nil {
-				m.markOffline(cfg.ID, err.Error())
+				m.markOffline(cfg.Id, err.Error())
 			}
 		}
 
@@ -350,7 +361,7 @@ func (m *Manager) runAppReachabilityLoop(ctx context.Context, cfg model.ModuleCo
 		}
 		client, baseURL, err := m.newHTTPClient(cfg.Endpoint, m.requestTimeout)
 		if err != nil {
-			m.markOffline(cfg.ID, err.Error())
+			m.markOffline(cfg.Id, err.Error())
 		} else {
 			req, _ := http.NewRequestWithContext(ctx, http.MethodHead, baseURL+"/", nil)
 			if cfg.BearerToken != "" {
@@ -358,10 +369,10 @@ func (m *Manager) runAppReachabilityLoop(ctx context.Context, cfg model.ModuleCo
 			}
 			resp, err := client.Do(req)
 			if err != nil {
-				m.markOffline(cfg.ID, err.Error())
+				m.markOffline(cfg.Id, err.Error())
 			} else {
 				_ = resp.Body.Close()
-				m.markOnline(cfg.ID)
+				m.markOnline(cfg.Id)
 			}
 		}
 		if !sleepCtx(ctx, interval) {
@@ -371,29 +382,41 @@ func (m *Manager) runAppReachabilityLoop(ctx context.Context, cfg model.ModuleCo
 }
 
 func (m *Manager) syncManifestAndState(ctx context.Context, client *http.Client, baseURL string, cfg model.ModuleConfig) error {
+	now := m.nowFn()
 	m.mu.RLock()
-	rt := m.modules[cfg.ID]
-	hasManifest := rt != nil && rt.manifest != nil
+	rt := m.modules[cfg.Id]
+	needsManifest := rt != nil && (rt.manifest == nil || now-rt.manifestAtMs >= m.manifestRefresh.Milliseconds())
 	m.mu.RUnlock()
 
-	if !hasManifest {
+	if needsManifest {
 		var manifest model.Manifest
 		if err := doGetJSON(ctx, client, baseURL+"/manifest", cfg.BearerToken, &manifest); err != nil {
 			return fmt.Errorf("manifest: %w", err)
 		}
+		var changedSnap *ModuleSnapshot
 		m.mu.Lock()
-		if cur := m.modules[cfg.ID]; cur != nil {
+		if cur := m.modules[cfg.Id]; cur != nil {
+			wasOnline := cur.online
+			changed := cur.manifest != nil && !reflect.DeepEqual(*cur.manifest, manifest)
 			cp := manifest
 			cur.manifest = &cp
+			cur.manifestAtMs = m.nowFn()
+			if wasOnline && changed {
+				snap := cloneRuntime(cur)
+				changedSnap = &snap
+			}
 		}
 		m.mu.Unlock()
+		if changedSnap != nil && m.broker != nil {
+			m.broker.Publish(broker.Event{Type: "module_status", Data: *changedSnap})
+		}
 	}
 
 	var st model.State
 	if err := doGetJSON(ctx, client, baseURL+"/state", cfg.BearerToken, &st); err != nil {
 		return fmt.Errorf("state: %w", err)
 	}
-	m.applyState(cfg.ID, st)
+	m.applyState(cfg.Id, st)
 	return nil
 }
 
@@ -435,7 +458,7 @@ func (m *Manager) streamEvents(ctx context.Context, endpoint string, cfg model.M
 			if len(dataLines) > 0 && (eventName == "" || eventName == "state") {
 				var st model.State
 				if err := json.Unmarshal([]byte(strings.Join(dataLines, "\n")), &st); err == nil && st.Values != nil {
-					m.applyState(cfg.ID, st)
+					m.applyState(cfg.Id, st)
 				}
 			}
 			eventName = ""
@@ -619,7 +642,18 @@ func cloneRuntime(rt *moduleRuntime) ModuleSnapshot {
 	var mf *model.Manifest
 	if rt.manifest != nil {
 		cp := *rt.manifest
-		cp.Entities = append([]model.Entity(nil), rt.manifest.Entities...)
+		if rt.manifest.Entities != nil {
+			cp.Entities = make([]model.Entity, len(rt.manifest.Entities))
+			for i, e := range rt.manifest.Entities {
+				if e.Options != nil {
+					e.Options = append([]model.EnumOption(nil), e.Options...)
+				}
+				if e.PathLabels != nil {
+					e.PathLabels = append([]string(nil), e.PathLabels...)
+				}
+				cp.Entities[i] = e
+			}
+		}
 		mf = &cp
 	}
 	hist := make(map[string][]Sample, len(rt.history))

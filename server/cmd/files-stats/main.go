@@ -49,12 +49,12 @@ func newHandler(path string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /manifest", func(w http.ResponseWriter, r *http.Request) {
 		mf := model.Manifest{
-			ID:    "files",
+			Id:    "files",
 			Name:  "Files",
 			Group: "Apps",
 			Entities: []model.Entity{
 				{
-					ID:         "used_pct",
+					Id:         "used_pct",
 					Label:      "Storage",
 					Type:       "number",
 					Access:     "ro",
@@ -66,7 +66,7 @@ func newHandler(path string) http.Handler {
 					Precision:  ptri(1),
 				},
 				{
-					ID:         "used_gib",
+					Id:         "used_gib",
 					Label:      "Used",
 					Type:       "number",
 					Access:     "ro",
@@ -75,7 +75,7 @@ func newHandler(path string) http.Handler {
 					Precision:  ptri(1),
 				},
 				{
-					ID:         "free_gib",
+					Id:         "free_gib",
 					Label:      "Free",
 					Type:       "number",
 					Access:     "ro",
@@ -84,7 +84,7 @@ func newHandler(path string) http.Handler {
 					Precision:  ptri(1),
 				},
 				{
-					ID:         "total_gib",
+					Id:         "total_gib",
 					Label:      "Total",
 					Type:       "number",
 					Access:     "ro",
