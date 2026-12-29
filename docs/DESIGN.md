@@ -1,11 +1,12 @@
 # Hub Control Room — System Design & Contracts
 
-**Status:** Design Finalized (`network/` & `systemd/` ready; `server/` Phases 1–4 pending)  
+**Status:** Implemented & Running (`v0.2.0` — Phases 0–4 shipped)  
 **Project Path:** `/home/magot/projects/hub` *(symlinked at `/home/magot/projects/antigravity/hub`)*  
-**Binary:** `~/.local/bin/hub` (`hub serve` | `hub ctl ...` | `hub version`) *(verified zero name clash on `opti-7040f`)*  
+**Binary:** `/usr/local/bin/hub` (built to `~/.local/bin/hub` by `./dev.sh build`, installed by `./dev.sh deploy`) (`hub serve` | `hub password set` | `hub ctl ...` | `hub version`)  
 **Hub Runtime Data Dir:** `~/.local/share/hub/` (`0700`, files `0600`)  
 **PKI Runtime Dir:** `~/.local/share/network/pki/` (`0700`, keys `0400`/`0600`)  
 **Language & Stack:** Go (standard library only — zero third-party dependencies) + embedded vanilla HTML/CSS/ES modules (`//go:embed`)
+**Naming Convention:** `Id` word casing (never `ID`) across Go structs, JSON, and companion projects.
 
 ---
 
@@ -46,6 +47,7 @@ Hub is a **spine + narrow contract** personal control room serving as the single
    - Initial records:
      - `hub.mgt.home`, `opti.mgt.home` (Samba/SSH alias), `files.mgt.home`, `netlock.mgt.home` → `100.106.217.111` (preserves `tailscaled whois` peer identity and keeps direct LAN peer-to-peer speed at home).
      - `esp-wol.mgt.home` → `100.67.105.91`.
+     - `rgb.mgt.home` → `100.118.239.60` (ESP32-S3 Room RGB strip controller running MicroLink Tailscale).
      - LAN-only hardware records (e.g., `192.168.0.x`) are added as commented templates and routed via the subnet router.
 
 2. **Subnet Routing Failover (Longest-Prefix Match):**
@@ -98,10 +100,13 @@ hub/
 │   ├── apply.sh
 │   └── check.sh
 ├── systemd/
-│   └── hub.service
-└── server/                     # (Phase 1+, matching netlock/server/)
-    ├── go.mod                  # zero third-party deps
-    ├── cmd/hub/main.go         # `hub serve` | `hub ctl ...` | `hub version`
+│   ├── hub.service
+│   └── files-stats.service
+└── server/                     # Zero-dependency Go module (hub/server)
+    ├── go.mod
+    ├── cmd/
+    │   ├── hub/main.go         # `hub serve` | `hub password set` | `hub ctl ...` | `hub version`
+    │   └── files-stats/main.go # Class A storage usage sidecar (/mnt/data/storage)
     └── internal/
         ├── model/
         ├── auth/
@@ -190,29 +195,37 @@ Fail-fast timeouts: **`1.5s` connect/dial**, **`3s` request**.
 ### Generic Entity Schema (`<moduleId>.<entityId>`)
 Fundamental data types are kept strictly minimal and domain-agnostic; visual presentation is controlled via optional hints (always falling back cleanly to the base type's default renderer):
 
+- **Dotted `entityId`s (v0.2.0):** `entityId` supports 1–5 dot-separated segments (`≤ 128` chars total), allowing hierarchical namespaces (e.g. `default.lock`, `all.focus`, `default.suspend`) without bloating the top-level entity list. Optional `pathLabels` supplies human-friendly display labels per segment for progressive drill-down pickers.
+- **Periodic manifest refresh (v0.2.0):** Registry refreshes manifests every `60s` (`DefaultManifestRefresh`) on poll ticks so dynamic entity changes (such as newly created NetLock groups or newly reported installed apps) appear automatically without restarting Hub.
+
 | `type` | Wire Value | `access` | `ro` Default UI | `rw` / `wo` Default UI | Optional `widget` / `format` Hints |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `bool` | `true \| false` | `ro \| rw` | Status dot / text | Toggle switch | `badge` (`tone: ok\|warn\|danger`) |
 | `number` | `float64` (opt. `min`, `max`, `step`, `unit`, `precision`) | `ro \| rw` | Numeric readout | Slider (if `min`+`max`) or numeric input | `value`, `bar`, `sparkline`, `stepper` |
-| `enum` | `string` (closed `options: [{value,label,tone?}]`) | `ro \| rw` | Pill / label | Segmented pills (≤4) or dropdown (>4) | `badge` |
-| `string` | `string` (opt. `pattern`, `maxLen`) | `ro \| rw` | Text / mono readout | Text input | `color` (`#rrggbb`), `code`, `log` |
-| `trigger` | *(none)* | `wo` | — | Button (opt. `confirm`, `tone`) | — |
+| `enum` | `string` (closed `options: [{value,label,group?,color?,tone?}]`) | `ro \| rw` | Pill / label | Grouped expanding pills (`group`) or segmented/dropdown | `badge` |
+| `string` | `string` (opt. `pattern`, `maxLen`, `options?`) | `ro \| rw` | Text / mono readout | Text input (with `allowCustom` autocomplete when `options` provided) | `color` (`#rrggbb`), `code`, `log` |
+| `trigger` | *(none)* | `wo` | — | Button (opt. `confirm`, `tone`) — value box hidden in Automations | — |
 
 **Hierarchy & clutter control (declarative, zero custom JS):**
-- `prominence`: `"header"` (max 1 slot beside module title) | `"primary"` (1–3 directly on Overview card face) | `"secondary"` (default; tucked inside 1-tap expand/detail drawer).
+- `prominence`: `"header"` (max 1 slot beside module title) | `"primary"` (1–3 directly on Overview card face) | `"secondary"` (default; tucked inside 1-tap expand/detail drawer) | `"hidden"` (omitted from Overview card, exposed in Automations/CLI — used for NetLock tighten-only action entities).
 - `visibleWhen`: `{ "entity": "<id>", "eq" | "neq": <val> }` hides irrelevant controls automatically.
-- `group`: default category hint (`Lighting`, `Audio`, `Sensors`, `System`); overridable in Hub's `ui.json`.
+- `group`: default category hint (`Apps`, `Room`, `System`, etc.); overridable in Hub's `ui.json`.
 
-### First Real Module Mapping (`trionesd` — HappyLighting / Triones BLE, Phase 2)
-All BLE specifics remain isolated inside standalone `trionesd` (unbonded GATT, 1 active client, 30–50 ms write pacing on `0000ffd5`/`0000ffd9`, notifications on `0000ffd0`/`0000ffd4`, pre-scaled RGB brightness, `CC 23 33`/`CC 24 33` power, `56 RR GG BB 00 F0 AA` static RGB, `56 00 00 00 WW 0F AA` warm white, `BB MM SS 44` built-in mode, `EF 01 77` status query, `10 14 ...` clock sync):
-- `power` (`bool`, `rw`, `header`)
-- `brightness` (`number`, `rw`, `primary`, `0–100 %`)
-- `color` (`string`, `rw`, `primary`, `format: "color"`, `visibleWhen: mode == static`)
-- `warm_white` (`number`, `rw`, `secondary`, `0–100 %`)
-- `mode` (`enum`, `rw`, `secondary`: `static`, plus built-in modes `25–38` / `61–63`)
-- `speed` (`number`, `rw`, `secondary`, `1–255`, `visibleWhen: mode != static`)
-- `connected` (`bool`, `ro`, `secondary`, `widget: "badge"`)
-- `sync_clock` (`trigger`, `wo`, `secondary`)
+### Live Class A Modules
+1. **Room Lights (`rgb` — Direct ESP32-S3 Firmware, `/home/magot/projects/rgb`):**
+   Replaces the planned host-side `trionesd` daemon (`opti-7040f` has no Bluetooth adapter). Pure C ESP-IDF v6.1 firmware on an ESP32-S3 N16R8 speaks unbonded NimBLE GATT directly to the KSIPZE/Triones strip (`QHM-*`), connects over Wi-Fi + MicroLink Tailscale (`rgb.mgt.home`), applies perceptual gamma 2.2 LUT correction, and serves `/hub/{manifest,state,command}` + `/wol`:
+   - `power` (`bool`, `rw`, `header`)
+   - `mode` (`enum`, `rw`, `primary` — grouped expanding pills: `Static | Fade | Pulse | Strobe | Jump` with per-option color hints)
+   - `color` (`string`, `rw`, `primary`, `format: "color"`, `visibleWhen: mode == static`)
+   - `brightness` (`number`, `rw`, `primary`, `0–100 %`, `visibleWhen: mode == static`)
+   - `speed` (`number`, `rw`, `primary`, `1–100 %`, `visibleWhen: mode != static`)
+   - `ble_connected` (`bool`, `ro`, `secondary`)
+   - `release_ble` (`trigger`, `wo`, `secondary` — disconnects for 5 minutes so the phone app can connect if needed)
+   - `wake_opti` (`trigger`, `wo`, `secondary` — sends WoL magic packet to `opti-7040f`)
+2. **Files Storage Stats (`files-stats`, `server/cmd/files-stats`):**
+   Lightweight local Class A sidecar (`systemd/files-stats.service`) reporting `/mnt/data/storage` capacity via `syscall.Statfs`: `used_pct` (`primary`, `bar`), `used_gib`, `free_gib`, `total_gib` (`secondary`).
+3. **NetLock Class A Facade (`http://127.0.0.1:8765/hub`):**
+   Read-only overview metrics (`active_schedules`, `devices_total`, `pending_total`, `internet_blocked`, `kill_switch_min_left`, `groups_total`) plus `hidden` tighten-only automation entities scoped at first-level `<groupId>.*` and `all.*`: `lock`, `focus`, `suspend`, `restrict` (with installed app autocomplete options from device heartbeats).
 
 ---
 
@@ -281,7 +294,8 @@ Three v1 building blocks (all persisted in `automations.json`, logged to `audit.
 
 - **Design Tokens:** Reuses NetLock's muted slate palette (`--bg: #111317`, `--surface: #181b21`, `--surface-hi: #212630`, `--outline: #2c3340`, `--text: #e6e9ef`, `--text-muted: #939cad`, `--accent: #9bb0d4`, `--danger: #d08c8c`, system sans + monospace numbers).
 - **Navigation:** Slim top bar on desktop (`Overview | Automations | <Class B Apps> | System`); slim top bar + thumb-friendly bottom bar on phone PWA.
-- **Overview Layout:** Compact top Scenes strip (1-tap pills) → responsive grouped card grid (1 col phone, 2–3 cols desktop). Offline modules render dimmed with a quiet `Offline` pill (controls disabled). Error/rejection/queued-only toasts (no noisy "Success!" popups).
+- **Overview Layout:** Compact top Scenes strip (1-tap pills) → responsive grouped card grid (1 col phone, 2–3 cols desktop). Offline modules render dimmed with a quiet `Offline` pill (controls disabled). Error/rejection/queued-only toasts (non-distracting, no noisy "Success!" popups).
+- **Automations UI (v0.2.0):** Blank defaults for new steps, relative step delays (`delayMs`), live SSE scene progress + per-scene `Cancel` and global `Cancel all`, and a **1-box progressive drill-down picker** (`buildDrilldownBox`) supporting dotted entities, grouped enum submenus, `allowCustom` string autocomplete (e.g., NetLock app names), and hiding the Value box for `trigger` entities.
 - **Slider Pacing:** Live slider drags throttle/debounce ~80–100 ms to avoid flooding constrained links like BLE.
 - **Live SSE (`GET /api/events`):** Initial `snapshot` event (manifests, cached states, online statuses, scenes) followed by incremental `state`, `module_status`, and `scene_run` deltas.
 - **Sparkline Ring Buffer:** In-memory fixed-capacity rolling buffer per numeric `ro` entity (e.g., last 1–2 hours) inside `registry` — zero database or disk overhead.

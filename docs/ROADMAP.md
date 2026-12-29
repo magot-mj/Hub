@@ -1,35 +1,39 @@
 # Hub Control Room — Roadmap
 
-## Phase 0: Host Network, DNS & Private PKI *(Scripts & Docs Ready — Awaiting User Activation)*
-- [x] Create `/home/magot/projects/hub` repo layout (`network/`, `systemd/`, `server/`, `docs/`) + `/home/magot/projects/antigravity/hub` symlink
+## Phase 0: Host Network, DNS & Private PKI *(Shipped)*
+- [x] Create `/home/magot/projects/hub` repo layout (`network/`, `systemd/`, `server/`, `docs/`)
 - [x] Document complete architecture, contracts & test plan in [DESIGN.md](DESIGN.md)
 - [x] Author `network/` (`dns/mgt-home.conf`, `dns/hosts`, `pki.sh`, `apply.sh`, `check.sh`, `network/README.md`) and `systemd/hub.service` (`User=magot` + `AmbientCapabilities=CAP_NET_BIND_SERVICE`)
-- [x] Verify script syntax, `dnsmasq --test`, and `/tmp` PKI `init`/`renew`/Name-Constraints self-test
-- [ ] Run `./dev.sh pki init` interactively on `opti-7040f` (with your secret Root CA passphrase)
-- [ ] Run `sudo ./network/apply.sh`
-- [ ] Approve `192.168.0.0/25`, `192.168.0.128/25` routes and configure Split DNS `mgt.home` → `100.106.217.111` in Tailscale Admin Console
-- [ ] Install `mgt-root-ca.crt` on client devices (Windows, Android, Firefox) and back up Root CA offline
-- [ ] Run `./dev.sh net-check`
+- [x] Initialize PKI (`~/.local/share/network/pki/`), apply `dnsmasq` / `firewalld` / Tailscale `/25` routes + Split DNS `mgt.home` → `100.106.217.111`
+- [x] Add DNS entries for `hub.mgt.home`, `opti.mgt.home`, `files.mgt.home`, `netlock.mgt.home`, `esp-wol.mgt.home`, and `rgb.mgt.home`
+- [ ] Optional ongoing hygiene: back up Root CA key offline and install `mgt-root-ca.crt` on any new client device
 
-## Phase 1: Hub Core, CLI & Empty PWA Shell (`server/`)
-- [ ] Write Go package interfaces & pre-implementation tests (`model`, `auth`, `store`, `registry`, `broker`, `api`, `web`, `cli`)
-- [ ] Implement zero-dependency Go binary `~/.local/bin/hub`
-- [ ] Verify Hub runs cleanly with **0 modules** and simulated mock Class A/B modules
-- [ ] Install & enable `/etc/systemd/system/hub.service` (`User=magot`, `AmbientCapabilities=CAP_NET_BIND_SERVICE`)
-- [ ] Integrate Podman `filebrowser` (`127.0.0.1:8080`) as a Class B `iframe` tab (`Files`) + optional `files.mgt.home` vhost
+## Phase 1: Hub Core, CLI & PWA Shell (`v0.1.0` — Shipped)
+- [x] Implement zero-dependency Go packages (`model`, `auth`, `store`, `registry`, `broker`, `api`, `web`, `cli`) with `-race` test suites
+- [x] Install & enable `/etc/systemd/system/hub.service` (`User=magot`, `AmbientCapabilities=CAP_NET_BIND_SERVICE`, binary at `/usr/local/bin/hub`)
+- [x] Integrate Podman FileBrowser Quantum (`127.0.0.1:8080`) as a Class B `iframe` tab (`Files`) + `files.mgt.home` vhost
+- [x] Add `files-stats` Class A sidecar (`server/cmd/files-stats`, `systemd/files-stats.service`) reporting `/mnt/data/storage` capacity
+- [x] Add PWA icons (`hub-icon.svg`, `hub-192.png`, `hub-512.png`, `favicon.ico`) and calm dark slate UI shell
 
-## Phase 2: First Real Class A Module — `trionesd` (HappyLighting / Triones BLE)
-- [ ] Build standalone autonomous `trionesd` daemon + CLI (unbonded GATT, 30–50 ms pacing, status notifications, clock sync)
-- [ ] Expose Class A `/manifest`, `/state`, `/command`, `/events`
-- [ ] Plug into Hub via `hub ctl module add` (or UI "Probe & Add")
-- [ ] Validate `prominence`, `visibleWhen`, color format, slider pacing, and live SSE updates
+## Phase 2: First Real Class A Module — ESP32-S3 Room Lights (`rgb` — Shipped)
+- [x] Built standalone pure-C ESP-IDF v6.1 firmware (`/home/magot/projects/rgb`) instead of host-side `trionesd` (`opti-7040f` has no Bluetooth adapter)
+- [x] Persistent NimBLE GATT client, perceptual gamma 2.2 LUT, MicroLink Tailscale (`rgb.mgt.home`), `/hub/{manifest,state,command}`, and `/wol`
+- [x] Grouped expanding mode pills (`Static | Fade | Pulse | Strobe | Jump`), inline static color editor, smooth slider pacing, and `release_ble` / `wake_opti` triggers
 
-## Phase 3: Automation Engine & Automations UI
-- [ ] Write deterministic clock tests & implement `server/internal/automation` (cancellable timed scenes, point-in-time schedules, `WHEN/FOR/IF/COOLDOWN` rules)
-- [ ] Build calm dark Automations UI view
-- [ ] Add room presence/light sensor module and wire evening transition scene
+## Phase 3: Automation Engine & Automations UI (`v0.2.0` — Shipped)
+- [x] Deterministic clock-injected `server/internal/automation` (relative-delay cancellable scenes, IANA schedules with skip-missed-runs, `WHEN/FOR/IF/COOLDOWN` edge-triggered rules)
+- [x] CLI controls (`hub ctl scene list|run|cancel|cancel-all`) and live SSE progress events
+- [x] Automations UI with blank defaults, non-distracting error toasts, Overview scene pills, and 1-box progressive drill-down picker (`buildDrilldownBox`) + `allowCustom` string autocomplete
+- [x] Dotted `entityId`s (1–5 segments, ≤128 chars), `pathLabels`, `prominence: "hidden"`, 60s periodic manifest refresh, and no-echo `hub password set`
+- [x] Standardized `Id` casing across Hub, NetLock, and RGB; removed legacy host-only `hub_session` cookie cleanup
 
-## Phase 4: Class B Integration — NetLock
-- [ ] Finish NetLock `app.js` `mount`/`unmount`, `auth.go` `hub:` actor prefix check, and `--tailscale-device-only` flag (`web.go`, `api_test.go`, and `index.html` edits already done)
-- [ ] Register NetLock in Hub `modules.d/netlock.json` with verified actor forwarding
-- [ ] Optional: expose read-only summary + immediate tighten-only Class A facade (`/hub/*`) for Hub Overview & Scenes
+## Phase 4: Class B & Tighten-Only Class A Integration — NetLock (`v2.2.0` — Shipped)
+- [x] Native `esmodule` mount (`mount`/`unmount`), fluid adaptive layout, `X-NetLock-Actor` prefix fix, and `--tailscale-device-only` listener support
+- [x] Registered NetLock in Hub with read-only Overview metrics and `hidden` tighten-only Class A facade (`/hub/*`)
+- [x] Group-scoped `all.*` and `<groupId>.*` actions (`lock`, `focus`, `suspend`, `restrict`) with installed-app autocomplete
+
+## Phase 5: Future Ideas
+- [ ] Room presence/ambient-light sensor module wired to evening transition scene
+- [ ] Additional autonomous room hardware modules (audio / speaker presets, sensors)
+- [ ] Optional speaker/audio profile integration inside scenes
+- [ ] FileBrowser overview manifest polish (additional metrics if desired)
