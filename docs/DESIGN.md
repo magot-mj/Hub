@@ -212,7 +212,7 @@ Fundamental data types are kept strictly minimal and domain-agnostic; visual pre
 - `group`: default category hint (`Apps`, `Room`, `System`, etc.); overridable in Hub's `ui.json`.
 
 ### Live Class A Modules
-1. **Room Lights (`rgb` — Direct ESP32-S3 Firmware, `/home/magot/projects/rgb`):**
+1. **Room Lights (`rgb` — Direct ESP32-S3 Firmware, `/home/magot/projects/rgb-wol`):**
    Replaces the planned host-side `trionesd` daemon (`opti-7040f` has no Bluetooth adapter). Pure C ESP-IDF v6.1 firmware on an ESP32-S3 N16R8 speaks unbonded NimBLE GATT directly to the KSIPZE/Triones strip (`QHM-*`), connects over Wi-Fi + MicroLink Tailscale (`rgb.mgt.home`), applies perceptual gamma 2.2 LUT correction, and serves `/hub/{manifest,state,command}` + `/wol`:
    - `power` (`bool`, `rw`, `header`)
    - `mode` (`enum`, `rw`, `primary` — grouped expanding pills: `Static | Fade | Pulse | Strobe | Jump` with per-option color hints)

@@ -16,7 +16,7 @@
 - [x] Add PWA icons (`hub-icon.svg`, `hub-192.png`, `hub-512.png`, `favicon.ico`) and calm dark slate UI shell
 
 ## Phase 2: First Real Class A Module — ESP32-S3 Room Lights (`rgb` — Shipped)
-- [x] Built standalone pure-C ESP-IDF v6.1 firmware (`/home/magot/projects/rgb`) instead of host-side `trionesd` (`opti-7040f` has no Bluetooth adapter)
+- [x] Built standalone pure-C ESP-IDF v6.1 firmware (`/home/magot/projects/rgb-wol`) instead of host-side `trionesd` (`opti-7040f` has no Bluetooth adapter)
 - [x] Persistent NimBLE GATT client, perceptual gamma 2.2 LUT, MicroLink Tailscale (`rgb.mgt.home`), `/hub/{manifest,state,command}`, and `/wol`
 - [x] Grouped expanding mode pills (`Static | Fade | Pulse | Strobe | Jump`), inline static color editor, smooth slider pacing, and `release_ble` / `wake_opti` triggers
 

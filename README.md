@@ -14,7 +14,7 @@ It follows the same engineering style as [NetLock](../android-projects/netlock):
 
 ## Active Modules & Integrations
 
-- **Room Lights (`rgb`)** — Direct Class A ESP32-S3 NimBLE GATT + MicroLink Tailscale module (`http://rgb.mgt.home` / `/home/magot/projects/rgb`) with grouped mode pills (`Static | Fade | Pulse | Strobe | Jump`), perceptual gamma 2.2 color control, and `/wol` Wake-on-LAN.
+- **Room Lights (`rgb`)** — Direct Class A ESP32-S3 NimBLE GATT + MicroLink Tailscale module (`http://rgb.mgt.home` / `/home/magot/projects/rgb-wol`) with grouped mode pills (`Static | Fade | Pulse | Strobe | Jump`), perceptual gamma 2.2 color control, and `/wol` Wake-on-LAN.
 - **Files (`files`)** — Rootless Podman FileBrowser Quantum (`127.0.0.1:8080`, Class B `iframe` tab + `https://files.mgt.home` vhost) paired with the lightweight `files-stats` Class A sidecar (`server/cmd/files-stats`) exposing `/mnt/data/storage` usage (`used_pct`, `used_gib`, `free_gib`, `total_gib`).
 - **NetLock (`netlock`)** — Class B native `esmodule` mount (`127.0.0.1:8765`, `v2.2.0`) plus read-only summary and tighten-only Class A facade (`/hub/*`) exposing first-level `all.*` and `<groupId>.*` actions (`lock`, `focus`, `suspend`, `restrict`).
 
