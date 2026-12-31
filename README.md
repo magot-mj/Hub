@@ -6,7 +6,7 @@ It follows the same engineering style as [NetLock](../android-projects/netlock):
 
 ## Core Invariants
 
-1. **Autonomous-First:** Every subsystem works 100% without Hub (e.g., NetLock via CLI + direct phone sync; the ESP32-S3 RGB strip controller via IR remote or direct HTTP/Tailscale; `files-stats` via local `statfs`).
+1. **Autonomous-First:** Every subsystem works 100% without Hub (e.g., NetLock via CLI + direct phone sync; the ESP32-S3 RGB strip controller via IR remote or direct HTTP/Tailscale; `sys-health` via local collectors).
 2. **Modules Own Their State:** Modules are always the sole source of truth for live state and may change it locally at any time. Hub only caches live state in memory and requests changes through each module's exposed API.
 3. **Bidirectional Fault Isolation:** Stopping or crashing Hub never affects any subsystem. If one, some, or **all** modules are offline or crashed, Hub stays responsive and displays them cleanly as offline.
 4. **Zero Peer-to-Peer Coupling:** Modules never talk directly to each other; all cross-module coordination (scenes, schedules, event rules) lives in Hub.
@@ -15,8 +15,9 @@ It follows the same engineering style as [NetLock](../android-projects/netlock):
 ## Active Modules & Integrations
 
 - **Room Lights (`rgb`)** — Direct Class A ESP32-S3 NimBLE GATT + MicroLink Tailscale module (`http://rgb.mgt.home` / `/home/magot/projects/rgb-wol`) with grouped mode pills (`Static | Fade | Pulse | Strobe | Jump`), perceptual gamma 2.2 color control, and `/wol` Wake-on-LAN.
-- **Files (`files`)** — Rootless Podman FileBrowser Quantum (`127.0.0.1:8080`, Class B `iframe` tab + `https://files.mgt.home` vhost) paired with the lightweight `files-stats` Class A sidecar (`server/cmd/files-stats`) exposing `/mnt/data/storage` usage (`used_pct`, `used_gib`, `free_gib`, `total_gib`).
-- **NetLock (`netlock`)** — Class B native `esmodule` mount (`127.0.0.1:8765`, `v2.2.0`) plus read-only summary and tighten-only Class A facade (`/hub/*`) exposing first-level `all.*` and `<groupId>.*` actions (`lock`, `focus`, `suspend`, `restrict`).
+- **Files (`files`)** — Rootless Podman FileBrowser Quantum (`127.0.0.1:8080`, Class B `iframe` tab + `https://files.mgt.home` vhost).
+- **System Health (`sys-health`)** — Pluggable Class A sidecar (`server/cmd/sys-health`, replacing `files-stats` on `127.0.0.1:8766`) with `collectors/` (`storage`, `cert`, `backup`, `host`) plus zero-code-change drop-in `probes.d/*.json` probes, `config.json` auto-init, and `SIGHUP` reload.
+- **NetLock (`netlock`)** — Class B native `esmodule` mount (`127.0.0.1:8765`, `v2.2.0`) plus read-only summary (`active_schedules`, `devices_total`, `pending_total`, `internet_blocked`, `suspend_active`, `kill_switch_min_left`, `groups_total`) and tighten-only Class A facade (`/hub/*`) exposing first-level `all.*` and `<groupId>.*` actions (`lock`, `focus`, `blackout`, `freeze`, `suspend`, `restrict`).
 
 ## Documentation
 
@@ -31,6 +32,8 @@ hub/
 ├── .gitignore
 ├── README.md
 ├── dev.sh                 # Unified developer & operator script
+├── scripts/
+│   └── pre-push           # Tracked local pre-push hook (secret guard + existing tests)
 ├── docs/
 │   ├── DESIGN.md          # Complete architecture, contracts & test plan
 │   └── ROADMAP.md         # Phased roadmap (Phases 0–4 shipped)
@@ -43,22 +46,23 @@ hub/
 │   ├── apply.sh           # sudo ./network/apply.sh
 │   └── check.sh           # non-destructive verification
 ├── systemd/
-│   ├── hub.service        # User=magot + AmbientCapabilities=CAP_NET_BIND_SERVICE
-│   └── files-stats.service
+│   ├── hub.service        # Hardened User=magot + AmbientCapabilities=CAP_NET_BIND_SERVICE
+│   └── sys-health.service # Class A system health sidecar (127.0.0.1:8766)
+├── bin/                   # Gitignored build staging (hub, sys-health)
 └── server/                # Zero-dependency Go module (hub/server)
     ├── cmd/
     │   ├── hub/           # `hub serve` | `hub password set` | `hub ctl ...` | `hub version`
-    │   └── files-stats/   # Class A storage usage sidecar for /mnt/data/storage
+    │   └── sys-health/    # Pluggable Class A health sidecar + collectors/
     └── internal/
-        ├── api/
+        ├── api/           # server.go, module_handlers.go, automation_handlers.go, proxy_handlers.go
         ├── auth/
         ├── automation/
         ├── broker/
         ├── cli/
         ├── model/
         ├── registry/
-        ├── store/
-        └── web/static/
+        ├── store/         # .bak recovery + 5 MB audit.jsonl rotation & gzip archive
+        └── web/static/    # 7 flat ES modules (state, dom, api, view-overview, view-automations, view-module, app)
 ```
 
 ## Quickstart (Host Network & PKI)
@@ -85,10 +89,13 @@ See [network/README.md](network/README.md) for client certificate installation (
 ./dev.sh pki [init|renew|status]  # Manage ~/.local/share/network/pki/
 ./dev.sh net-check                # Run non-destructive network & PKI checks
 ./dev.sh net-status               # Print PKI status + network checks
-./dev.sh test                     # Go vet/race tests in server/
-./dev.sh build                    # Build ~/.local/bin/hub
-./dev.sh deploy                   # Build, install to /usr/local/bin/hub & restart hub.service
-./dev.sh status                   # hub.service & hub ctl status
+./dev.sh test                     # Go vet/race tests + JS module check in server/
+./dev.sh build                    # Build hub/bin/hub and hub/bin/sys-health
+./dev.sh deploy-health            # Install & restart sys-health user service
+./dev.sh deploy                   # Build, install /usr/local/bin/hub + hardened hub.service + sys-health
+./dev.sh backup                   # Tar ~/.local/share/hub -> /mnt/data/backup/hub/ (keep 14, archive older to /mnt/data/archive/)
+./dev.sh install-hooks            # Symlink scripts/pre-push to .git/hooks/pre-push
+./dev.sh status                   # hub.service, SHA-256 drift check & hub ctl status
 ```
 
 Key `hub` CLI commands:

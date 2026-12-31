@@ -2,7 +2,7 @@
 
 **Status:** Implemented & Running (`v0.2.0` — Phases 0–4 shipped)  
 **Project Path:** `/home/magot/projects/hub` *(symlinked at `/home/magot/projects/antigravity/hub`)*  
-**Binary:** `/usr/local/bin/hub` (built to `~/.local/bin/hub` by `./dev.sh build`, installed by `./dev.sh deploy`) (`hub serve` | `hub password set` | `hub ctl ...` | `hub version`)  
+**Binary:** `/usr/local/bin/hub` (staged in `hub/bin/hub` by `./dev.sh build`, installed by `./dev.sh deploy`; single binary on `$PATH`) (`hub serve` | `hub password set` | `hub ctl ...` | `hub version`)  
 **Hub Runtime Data Dir:** `~/.local/share/hub/` (`0700`, files `0600`)  
 **PKI Runtime Dir:** `~/.local/share/network/pki/` (`0700`, keys `0400`/`0600`)  
 **Language & Stack:** Go (standard library only — zero third-party dependencies) + embedded vanilla HTML/CSS/ES modules (`//go:embed`)
@@ -60,9 +60,9 @@ Hub is a **spine + narrow contract** personal control room serving as the single
    - Samba (`:445`, `:139`) does not clash with `:53`, `:80`, `:443`, or `:8760`.
    - Rootless Podman `filebrowser` (`127.0.0.1:8080`) integrates into Hub as a **Class B `iframe` tab (`Files`)** and optionally via host-header routing (`https://files.mgt.home` → `127.0.0.1:8080`) on the same `:443` listener.
 
-4. **Privileged Port Binding (`systemd/hub.service` — Option B, Least Privilege):**
-   - Instead of lowering the global `net.ipv4.ip_unprivileged_port_start` sysctl, Hub runs as a `systemd` system unit (`/etc/systemd/system/hub.service`) with `User=magot`, `Group=magot`, `AmbientCapabilities=CAP_NET_BIND_SERVICE`, `CapabilityBoundingSet=CAP_NET_BIND_SERVICE`, and `NoNewPrivileges=true`.
-   - **Zero global kernel side effects**, never runs as root, and survives every `go build` without re-running `setcap`.
+4. **Privileged Port Binding & Hardening (`systemd/hub.service` — Option B, Least Privilege):**
+   - Instead of lowering the global `net.ipv4.ip_unprivileged_port_start` sysctl, Hub runs as a `systemd` system unit (`/etc/systemd/system/hub.service`) with `User=magot`, `Group=magot`, `AmbientCapabilities=CAP_NET_BIND_SERVICE`, `CapabilityBoundingSet=CAP_NET_BIND_SERVICE`, `NoNewPrivileges=true`, plus sandboxing directives (`ProtectSystem=strict`, `ProtectHome=tmpfs`, `BindReadOnlyPaths=~/.local/share/network/pki`, `BindPaths=~/.local/share/hub`, `ReadWritePaths=-/mnt/data/archive`, `PrivateTmp`, `PrivateDevices`, `ProtectKernelTunables`, `ProtectKernelModules`, `ProtectControlGroups`, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `RestrictNamespaces`, `LockPersonality`, `MemoryMax=256M`).
+   - **Zero global kernel side effects**, never runs as root, and survives every `go build` without re-running `setcap`. The leading `-` on `-/mnt/data/archive` ensures Hub still starts cleanly before `/mnt/data/archive` is provisioned.
 
 5. **Firewall (`firewalld`):**
    - Assign `tailscale0` to the **`trusted`** zone (`--permanent`) and add permanent policy **`tailscale-to-lan`** (`ingress-zone=trusted`, `egress-zone=FedoraWorkstation`, `target=ACCEPT`).
@@ -101,21 +101,24 @@ hub/
 │   └── check.sh
 ├── systemd/
 │   ├── hub.service
-│   └── files-stats.service
+│   └── sys-health.service
+├── scripts/
+│   └── pre-push                # Local pre-push hook (secret guard + existing tests)
+├── bin/                        # Gitignored staging (hub, sys-health)
 └── server/                     # Zero-dependency Go module (hub/server)
     ├── go.mod
     ├── cmd/
     │   ├── hub/main.go         # `hub serve` | `hub password set` | `hub ctl ...` | `hub version`
-    │   └── files-stats/main.go # Class A storage usage sidecar (/mnt/data/storage)
+    │   └── sys-health/         # Pluggable Class A health sidecar + collectors/{storage,cert,backup,host,probes}.go
     └── internal/
         ├── model/
         ├── auth/
-        ├── store/
+        ├── store/              # .bak recovery + 5 MB audit.jsonl rotation & gzip archive
         ├── registry/
         ├── automation/
         ├── broker/
-        ├── api/
-        ├── web/static/
+        ├── api/                # server.go, module_handlers.go, automation_handlers.go, proxy_handlers.go
+        ├── web/static/         # 7 flat ES modules (state, dom, api, view-overview, view-automations, view-module, app)
         └── cli/
 ```
 
@@ -125,7 +128,8 @@ hub/
   - `modules.d/*.json` — one small drop-in file per registered module (unified source of truth for CLI, Web UI "Probe & Add", and script installs).
   - `automations.json` — scenes, time schedules, and event rules.
   - `ui.json` — optional Hub-side grouping/order/label overrides (so module manifests don't need editing to tidy up the Overview).
-  - `audit.jsonl` — append-only JSON Lines log for commands, scene/schedule/rule runs, module changes, and auth events.
+  - `audit.jsonl` — append-only JSON Lines log for commands, scene/schedule/rule runs, module changes, and auth events. Rotates at `5 MB` (keeping `.1` and `.2` hot) and gzips `.2` atomically to `<archiveDir>/audit/hub-audit-<UTC>.jsonl.gz` (`--archive-dir`, default `/mnt/data/archive/hub/audit/`, falling back to `<dataDir>/audit-archive/`).
+  - `config.json`, `automations.json`, and `ui.json` keep write-before-rename `.bak` snapshots with automatic recovery on parse failure (returning the original error if `.bak` is missing or corrupt). `./dev.sh backup` snapshots `~/.local/share/hub` to `/mnt/data/backup/hub/` (keeps newest `14`, moving older backups to `/mnt/data/archive/hub/backups/`).
 - **`~/.local/share/network/pki/`** (`0700`, keys `0400`/`0600`):
   - `root/`, `intermediate/`, `tls/`, public `mgt-root-ca.crt`.
 
@@ -222,10 +226,10 @@ Fundamental data types are kept strictly minimal and domain-agnostic; visual pre
    - `ble_connected` (`bool`, `ro`, `secondary`)
    - `release_ble` (`trigger`, `wo`, `secondary` — disconnects for 5 minutes so the phone app can connect if needed)
    - `wake_opti` (`trigger`, `wo`, `secondary` — sends WoL magic packet to `opti-7040f`)
-2. **Files Storage Stats (`files-stats`, `server/cmd/files-stats`):**
-   Lightweight local Class A sidecar (`systemd/files-stats.service`) reporting `/mnt/data/storage` capacity via `syscall.Statfs`: `used_pct` (`primary`, `bar`), `used_gib`, `free_gib`, `total_gib` (`secondary`).
+2. **System Health (`sys-health`, `server/cmd/sys-health`):**
+   Replaces `files-stats` on `127.0.0.1:8766` (`systemd/sys-health.service`) with pluggable collectors under `server/cmd/sys-health/collectors/` (`storage`, `cert`, `backup`, `host`) plus zero-code-change drop-in `probes.d/*.json` loaders. Auto-initializes `config.json` (defaulting to `/home/magot/.local/share/network/pki/tls/cert.pem`) and reloads config/probes on `SIGHUP`. Podman `filebrowser` (`:8080`), the `Files` iframe tab, and `files.mgt.home` remain unchanged.
 3. **NetLock Class A Facade (`http://127.0.0.1:8765/hub`):**
-   Read-only overview metrics (`active_schedules`, `devices_total`, `pending_total`, `internet_blocked`, `kill_switch_min_left`, `groups_total`) plus `hidden` tighten-only automation entities scoped at first-level `<groupId>.*` and `all.*`: `lock`, `focus`, `suspend`, `restrict` (with installed app autocomplete options from device heartbeats).
+   Read-only overview metrics (`active_schedules`, `devices_total`, `pending_total`, `internet_blocked`, `suspend_active`, `kill_switch_min_left`, `groups_total`) plus `hidden` tighten-only automation entities scoped at first-level `<groupId>.*` and `all.*`: `lock` (internet lock, `Essential` on), `focus` (internet lock + `Suspend`, `Essential` on), `blackout` (internet lock + `Suspend`, `Essential` off), `freeze` (`Suspend` only, internet stays on), `suspend` (adds to lock-time extra `Suspend` list), and `restrict` (subtracts from device-local `Essential` internet allowlist during internet locks). App autocomplete options come from device heartbeats (falling back to global installed apps for groups without a reporting device yet).
 
 ---
 

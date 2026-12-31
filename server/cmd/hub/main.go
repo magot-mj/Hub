@@ -64,6 +64,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", defaultDataDir(), "Hub runtime data directory")
+	archiveDir := fs.String("archive-dir", store.DefaultArchiveDir, "Base archive directory for rotated audit logs")
 	tsSock := fs.String("tailscale-sock", auth.DefaultTailscaleSockPath, "Path to tailscaled Unix socket")
 	tz := fs.String("tz", detectSystemTimezone(), "Default IANA timezone")
 	if err := fs.Parse(args); err != nil {
@@ -73,6 +74,11 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	st, err := store.NewJSONStore(*dataDir)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(*archiveDir) == "" {
+		st.SetArchiveDir("")
+	} else {
+		st.SetArchiveDir(filepath.Join(*archiveDir, "hub"))
 	}
 	cfg, err := st.LoadConfig(*tz)
 	if err != nil {

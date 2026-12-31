@@ -220,11 +220,11 @@ func TestManifestPeriodicRefreshPublishesUpdate(t *testing.T) {
 			}
 			if version.Load() >= 2 {
 				ents = append(ents, model.Entity{
-					Id:         "group.study.kill_switch",
-					Label:      "Kill switch",
+					Id:         "study.freeze",
+					Label:      "Freeze",
 					Type:       "number",
 					Access:     "wo",
-					PathLabels: []string{"Group", "Study", "Kill switch"},
+					PathLabels: []string{"Study", "Freeze"},
 				})
 			}
 			_ = json.NewEncoder(w).Encode(model.Manifest{Id: "netlock", Name: "NetLock", Entities: ents})

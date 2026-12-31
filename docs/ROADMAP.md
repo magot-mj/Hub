@@ -12,7 +12,9 @@
 - [x] Implement zero-dependency Go packages (`model`, `auth`, `store`, `registry`, `broker`, `api`, `web`, `cli`) with `-race` test suites
 - [x] Install & enable `/etc/systemd/system/hub.service` (`User=magot`, `AmbientCapabilities=CAP_NET_BIND_SERVICE`, binary at `/usr/local/bin/hub`)
 - [x] Integrate Podman FileBrowser Quantum (`127.0.0.1:8080`) as a Class B `iframe` tab (`Files`) + `files.mgt.home` vhost
-- [x] Add `files-stats` Class A sidecar (`server/cmd/files-stats`, `systemd/files-stats.service`) reporting `/mnt/data/storage` capacity
+- [x] Add `sys-health` Class A sidecar (`server/cmd/sys-health`, `systemd/sys-health.service`, replacing `files-stats`) with `collectors/` (`storage`, `cert`, `backup`, `host`) and zero-code-change `probes.d/*.json` drop-ins
+- [x] Harden `systemd/hub.service`, stage binaries in `hub/bin/` (single `/usr/local/bin/hub` on `$PATH`), add `.bak` recovery + `5 MB` `audit.jsonl` gzip archiving, `./dev.sh backup`, and `scripts/pre-push` hook
+- [x] Split `internal/api/server.go` into 4 files and `internal/web/static/app.js` into 7 flat ES modules
 - [x] Add PWA icons (`hub-icon.svg`, `hub-192.png`, `hub-512.png`, `favicon.ico`) and calm dark slate UI shell
 
 ## Phase 2: First Real Class A Module — ESP32-S3 Room Lights (`rgb` — Shipped)
@@ -29,8 +31,8 @@
 
 ## Phase 4: Class B & Tighten-Only Class A Integration — NetLock (`v2.2.0` — Shipped)
 - [x] Native `esmodule` mount (`mount`/`unmount`), fluid adaptive layout, `X-NetLock-Actor` prefix fix, and `--tailscale-device-only` listener support
-- [x] Registered NetLock in Hub with read-only Overview metrics and `hidden` tighten-only Class A facade (`/hub/*`)
-- [x] Group-scoped `all.*` and `<groupId>.*` actions (`lock`, `focus`, `suspend`, `restrict`) with installed-app autocomplete
+- [x] Registered NetLock in Hub with read-only Overview metrics (`active_schedules`, `devices_total`, `pending_total`, `internet_blocked`, `suspend_active`, `kill_switch_min_left`, `groups_total`) and `hidden` tighten-only Class A facade (`/hub/*`)
+- [x] Group-scoped `all.*` and `<groupId>.*` actions (`lock`, `focus`, `blackout`, `freeze`, `suspend`, `restrict`) with Option 1B lock-time semantics and installed-app autocomplete (with global fallback for empty groups)
 
 ## Phase 5: Future Ideas
 - [ ] Room presence/ambient-light sensor module wired to evening transition scene

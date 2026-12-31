@@ -83,7 +83,11 @@ rm -f ~/.local/share/network/pki/root/mgt-root-ca.key
 *(Leaf renewals only need `intermediate/mgt-intermediate-ca.key`.)*
 
 ### Install ONLY `mgt-root-ca.crt` (Public Cert) on Client Devices
-- **Windows (`idea-s3`, `opti-7040`):** Double-click `mgt-root-ca.crt` → **Install Certificate…** → **Local Machine** (or Current User) → **Trusted Root Certification Authorities**.
+- **Windows (`idea-s3`, `opti-7040`):** Double-click `mgt-root-ca.crt` → **Install Certificate…** → **Current User** (or **Local Machine**) → **Place all certificates in the following store** → **Browse…** → **Trusted Root Certification Authorities** → **OK** → **Finish** *(do not use "Automatically select the certificate store")*. Or run in PowerShell:
+  ```powershell
+  Import-Certificate -FilePath "$env:USERPROFILE\Downloads\mgt-root-ca.crt" -CertStoreLocation Cert:\CurrentUser\Root
+  ```
+  If Chrome already showed a warning before installing, click **Turn on warnings** in the `Not secure` popup and restart via `chrome://restart`.
 - **Samsung One UI Android (`mgt-s23`, `tab-s9`):** **Settings → Security and privacy → More security settings → Install from device storage → CA certificate** → pick `mgt-root-ca.crt`. *(Chrome/PWAs honor user CAs immediately; NetLock `SyncWorker` stays on raw `http://100.106.217.111:8765`.)*
 - **Firefox (Desktop):** Set `security.enterprise_roots.enabled = true` in `about:config`, or import under **Settings → Privacy & Security → View Certificates → Authorities → Import**.
 
@@ -94,7 +98,7 @@ rm -f ~/.local/share/network/pki/root/mgt-root-ca.key
 ```sh
 # Add/edit *.mgt.home DNS record
 sudo $EDITOR /etc/hosts.mgt.home
-sudo systemctl reload dnsmasq
+sudo systemctl restart dnsmasq
 
 # Renew server leaf cert (works with Root key offline)
 ./dev.sh pki renew

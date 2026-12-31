@@ -266,7 +266,7 @@ func TestSceneCancelSupersedeAndCancelAll(t *testing.T) {
 				{Target: "rgb.brightness", Value: 10, DelayMs: 5000},
 			}},
 			{Id: "b", Steps: []model.SceneStep{
-				{Target: "netlock.tighten", Value: true},
+				{Target: "netlock.all.lock", Value: 30},
 				{Target: "rgb.color", Value: "#ffb366", DelayMs: 5000},
 			}},
 		},
@@ -511,13 +511,13 @@ func TestDottedEntityIdsInSceneAndRule(t *testing.T) {
 		Scenes: []model.Scene{{
 			Id: "lockdown",
 			Steps: []model.SceneStep{
-				{Target: "netlock.group.default.kill_switch", Value: 60},
+				{Target: "netlock.default.freeze", Value: 60},
 			},
 		}},
 		Rules: []model.Rule{{
 			Id:          "watch-blocked",
 			Enabled:     true,
-			WhenEntity:  "netlock.group.default.internet_blocked",
+			WhenEntity:  "netlock.suspend_active",
 			WhenOp:      "eq",
 			WhenValue:   true,
 			ThenSceneId: "lockdown",
@@ -529,13 +529,13 @@ func TestDottedEntityIdsInSceneAndRule(t *testing.T) {
 		t.Fatalf("RunScene(lockdown): %v", err)
 	}
 	cmds := reg.commands()
-	if len(cmds) != 1 || cmds[0].ModuleId != "netlock" || cmds[0].Entity != "group.default.kill_switch" || cmds[0].Value != float64(60) {
+	if len(cmds) != 1 || cmds[0].ModuleId != "netlock" || cmds[0].Entity != "default.freeze" || cmds[0].Value != float64(60) {
 		t.Fatalf("unexpected dotted scene command: %+v", cmds)
 	}
 
-	reg.setState("netlock", map[string]any{"group.default.internet_blocked": true})
+	reg.setState("netlock", map[string]any{"suspend_active": true})
 	cmds = reg.commands()
-	if len(cmds) != 2 || cmds[1].ModuleId != "netlock" || cmds[1].Entity != "group.default.kill_switch" {
+	if len(cmds) != 2 || cmds[1].ModuleId != "netlock" || cmds[1].Entity != "default.freeze" {
 		t.Fatalf("expected dotted rule to dispatch scene, got %+v", cmds)
 	}
 }

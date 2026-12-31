@@ -2,6 +2,7 @@ package store
 
 import (
 	"bufio"
+	"compress/gzip"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,12 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
+)
+
+const (
+	DefaultMaxAuditBytes int64 = 5 * 1024 * 1024
+	DefaultArchiveDir          = "/mnt/data/archive"
 )
 
 var validModuleIdRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
@@ -24,13 +31,15 @@ func IsValidModuleId(id string) bool {
 }
 
 type JSONStore struct {
-	mu         sync.RWMutex
-	dir        string
-	modulesDir string
-	configPath string
-	autoPath   string
-	uiPath     string
-	auditPath  string
+	mu            sync.RWMutex
+	dir           string
+	modulesDir    string
+	configPath    string
+	autoPath      string
+	uiPath        string
+	auditPath     string
+	maxAuditBytes int64
+	archiveDir    string
 }
 
 func NewJSONStore(dir string) (*JSONStore, error) {
@@ -42,13 +51,21 @@ func NewJSONStore(dir string) (*JSONStore, error) {
 		return nil, fmt.Errorf("create data dirs: %w", err)
 	}
 	return &JSONStore{
-		dir:        dir,
-		modulesDir: modulesDir,
-		configPath: filepath.Join(dir, "config.json"),
-		autoPath:   filepath.Join(dir, "automations.json"),
-		uiPath:     filepath.Join(dir, "ui.json"),
-		auditPath:  filepath.Join(dir, "audit.jsonl"),
+		dir:           dir,
+		modulesDir:    modulesDir,
+		configPath:    filepath.Join(dir, "config.json"),
+		autoPath:      filepath.Join(dir, "automations.json"),
+		uiPath:        filepath.Join(dir, "ui.json"),
+		auditPath:     filepath.Join(dir, "audit.jsonl"),
+		maxAuditBytes: DefaultMaxAuditBytes,
+		archiveDir:    filepath.Join(DefaultArchiveDir, "hub"),
 	}, nil
+}
+
+func (s *JSONStore) SetArchiveDir(dir string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.archiveDir = strings.TrimSpace(dir)
 }
 
 func (s *JSONStore) LoadConfig(defaultTZ string) (*model.ServerConfig, error) {
@@ -58,7 +75,9 @@ func (s *JSONStore) LoadConfig(defaultTZ string) (*model.ServerConfig, error) {
 	if data, err := os.ReadFile(s.configPath); err == nil {
 		var cfg model.ServerConfig
 		if err := json.Unmarshal(data, &cfg); err != nil {
-			return nil, fmt.Errorf("parse config.json: %w", err)
+			if !recoverFromBak(s.configPath, &cfg) {
+				return nil, fmt.Errorf("parse config.json: %w", err)
+			}
 		}
 		if cfg.Timezone == "" {
 			cfg.Timezone = defaultTZ
@@ -179,7 +198,9 @@ func (s *JSONStore) LoadAutomations() (*model.Automations, error) {
 	}
 	var auto model.Automations
 	if err := json.Unmarshal(data, &auto); err != nil {
-		return nil, fmt.Errorf("parse automations.json: %w", err)
+		if !recoverFromBak(s.autoPath, &auto) {
+			return nil, fmt.Errorf("parse automations.json: %w", err)
+		}
 	}
 	if auto.Scenes == nil {
 		auto.Scenes = []model.Scene{}
@@ -212,7 +233,9 @@ func (s *JSONStore) LoadUI() (*model.UIConfig, error) {
 	}
 	var ui model.UIConfig
 	if err := json.Unmarshal(data, &ui); err != nil {
-		return nil, fmt.Errorf("parse ui.json: %w", err)
+		if !recoverFromBak(s.uiPath, &ui) {
+			return nil, fmt.Errorf("parse ui.json: %w", err)
+		}
 	}
 	if ui.Modules == nil {
 		ui.Modules = map[string]model.UIModuleOverride{}
@@ -232,6 +255,8 @@ func (s *JSONStore) AppendAudit(events []model.AuditEvent) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	s.rotateAuditIfNeededLocked()
 
 	f, err := os.OpenFile(s.auditPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -321,12 +346,128 @@ func validateModuleConfig(m *model.ModuleConfig) error {
 	return nil
 }
 
+func (s *JSONStore) rotateAuditIfNeededLocked() {
+	if s.maxAuditBytes <= 0 {
+		return
+	}
+	info, err := os.Stat(s.auditPath)
+	if err != nil || info.Size() < s.maxAuditBytes {
+		return
+	}
+
+	rot1 := s.auditPath + ".1"
+	rot2 := s.auditPath + ".2"
+
+	if _, err := os.Stat(rot2); err == nil {
+		if err := s.archiveAuditFileLocked(rot2); err != nil {
+			fmt.Fprintf(os.Stderr, "store: archive %s: %v\n", filepath.Base(rot2), err)
+			return
+		}
+	}
+	if _, err := os.Stat(rot1); err == nil {
+		if err := os.Rename(rot1, rot2); err != nil {
+			fmt.Fprintf(os.Stderr, "store: rotate .1 -> .2: %v\n", err)
+			return
+		}
+	}
+	if err := os.Rename(s.auditPath, rot1); err != nil {
+		fmt.Fprintf(os.Stderr, "store: rotate audit.jsonl -> .1: %v\n", err)
+	}
+}
+
+func (s *JSONStore) archiveAuditFileLocked(srcPath string) error {
+	name := fmt.Sprintf("hub-audit-%s.jsonl.gz", time.Now().UTC().Format("2006-01-02_150405"))
+	if s.archiveDir != "" {
+		primary := filepath.Join(s.archiveDir, "audit")
+		if err := os.MkdirAll(primary, 0o700); err == nil {
+			if err := gzipFileAtomic(srcPath, filepath.Join(primary, name)); err == nil {
+				return os.Remove(srcPath)
+			} else {
+				fmt.Fprintf(os.Stderr, "store: archive to %s failed (%v); falling back locally\n", primary, err)
+			}
+		} else {
+			fmt.Fprintf(os.Stderr, "store: archive dir %s unavailable (%v); falling back locally\n", primary, err)
+		}
+	}
+	targetDir := filepath.Join(s.dir, "audit-archive")
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		return err
+	}
+	if err := gzipFileAtomic(srcPath, filepath.Join(targetDir, name)); err != nil {
+		return err
+	}
+	return os.Remove(srcPath)
+}
+
+func gzipFileAtomic(srcPath, dstPath string) error {
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	tmpPath := dstPath + ".tmp"
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	gz := gzip.NewWriter(out)
+	if _, err := io.Copy(gz, in); err != nil {
+		_ = gz.Close()
+		_ = out.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func recoverFromBak(path string, dst any) bool {
+	bakPath := path + ".bak"
+	raw, err := os.ReadFile(bakPath)
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "store: recovered %s from .bak\n", filepath.Base(path))
+	if err := writeFileAtomic(path, raw); err != nil {
+		fmt.Fprintf(os.Stderr, "store: restore %s from .bak failed: %v\n", filepath.Base(path), err)
+	}
+	return true
+}
+
 func writeJSONAtomic(path string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
+	if existing, err := os.ReadFile(path); err == nil && len(existing) > 0 && json.Valid(existing) {
+		_ = writeFileAtomic(path+".bak", existing)
+	}
+	return writeFileAtomic(path, data)
+}
+
+func writeFileAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
