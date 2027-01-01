@@ -1,0 +1,11 @@
+[Unit]
+Description=Vitals Passive Telemetry Collector (Hub Class A module)
+After=local-fs.target
+
+[Service]
+ExecStart=%h/.local/bin/vitals --listen 127.0.0.1:8766
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

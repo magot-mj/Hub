@@ -6,9 +6,9 @@ NETWORK_DIR="$ROOT_DIR/network"
 SERVER_DIR="$ROOT_DIR/server"
 BIN_DIR="$ROOT_DIR/bin"
 HUB_BIN="$BIN_DIR/hub"
-SYS_HEALTH_BIN="$BIN_DIR/sys-health"
+VITALS_BIN="$BIN_DIR/vitals"
 INSTALLED_HUB_BIN="/usr/local/bin/hub"
-INSTALLED_HEALTH_BIN="$HOME/.local/bin/sys-health"
+INSTALLED_VITALS_BIN="$HOME/.local/bin/vitals"
 DATA_DIR="$HOME/.local/share/hub"
 BACKUP_DIR="/mnt/data/backup/hub"
 ARCHIVE_DIR="/mnt/data/archive/hub/backups"
@@ -47,33 +47,28 @@ cmd_build() {
     (
         cd "$SERVER_DIR"
         go build -o "$HUB_BIN" ./cmd/hub
-        go build -o "$SYS_HEALTH_BIN" ./cmd/sys-health
+        go build -o "$VITALS_BIN" ./cmd/vitals
     )
     echo "Built $HUB_BIN ($("$HUB_BIN" version))"
-    echo "Built $SYS_HEALTH_BIN ($("$SYS_HEALTH_BIN" --version))"
+    echo "Built $VITALS_BIN ($("$VITALS_BIN" --version))"
 }
 
-cmd_deploy_health() {
-    if [[ ! -x "$SYS_HEALTH_BIN" ]]; then
+cmd_deploy_vitals() {
+    if [[ ! -x "$VITALS_BIN" ]]; then
         mkdir -p "$BIN_DIR"
         (
             cd "$SERVER_DIR"
-            go build -o "$SYS_HEALTH_BIN" ./cmd/sys-health
+            go build -o "$VITALS_BIN" ./cmd/vitals
         )
     fi
-    mkdir -p "$(dirname "$INSTALLED_HEALTH_BIN")" "$HOME/.config/systemd/user"
-    install -m 0755 "$SYS_HEALTH_BIN" "$INSTALLED_HEALTH_BIN"
-    install -m 0644 "$ROOT_DIR/systemd/sys-health.service" "$HOME/.config/systemd/user/sys-health.service"
-    if [[ -f "$HOME/.config/systemd/user/files-stats.service" ]]; then
-        systemctl --user disable --now files-stats.service || true
-        rm -f "$HOME/.config/systemd/user/files-stats.service"
-    fi
-    rm -f "$HOME/.local/bin/files-stats"
+    mkdir -p "$(dirname "$INSTALLED_VITALS_BIN")" "$HOME/.config/systemd/user"
+    install -m 0755 "$VITALS_BIN" "$INSTALLED_VITALS_BIN"
+    install -m 0644 "$ROOT_DIR/systemd/vitals.service" "$HOME/.config/systemd/user/vitals.service"
     systemctl --user daemon-reload
-    systemctl --user enable --now sys-health.service
-    systemctl --user restart sys-health.service
+    systemctl --user enable --now vitals.service
+    systemctl --user restart vitals.service
     sleep 1
-    curl -fsS http://127.0.0.1:8766/manifest >/dev/null && echo "sys-health: healthy on 127.0.0.1:8766"
+    curl -fsS http://127.0.0.1:8766/manifest >/dev/null && echo "vitals: healthy on 127.0.0.1:8766"
 }
 
 cmd_deploy() {
@@ -86,12 +81,12 @@ cmd_deploy() {
     sleep 1
     curl -fsS http://127.0.0.1:8760/health
     echo
-    cmd_deploy_health
+    cmd_deploy_vitals
 }
 
 cmd_status() {
-    echo "hub.service:        $(systemctl is-active hub.service || true)"
-    echo "sys-health.service: $(systemctl --user is-active sys-health.service || true)"
+    echo "hub.service:    $(systemctl is-active hub.service || true)"
+    echo "vitals.service: $(systemctl --user is-active vitals.service || true)"
     if [[ -x "$HUB_BIN" && -x "$INSTALLED_HUB_BIN" ]]; then
         local local_sha inst_sha
         local_sha="$(sha256sum "$HUB_BIN" | awk '{print $1}')"
@@ -154,9 +149,9 @@ Network & PKI Commands:
 
 Hub Commands:
   test                     Check gofmt, run go vet/race tests, and check JS modules
-  build                    Build bin/hub and bin/sys-health
-  deploy                   Build & install /usr/local/bin/hub, harden hub.service, deploy sys-health
-  deploy-health            Install and restart sys-health.service (retiring files-stats.service)
+  build                    Build bin/hub and bin/vitals
+  deploy                   Build & install /usr/local/bin/hub, harden hub.service, deploy vitals
+  deploy-vitals            Install and restart vitals.service
   status                   Print service states, binary drift warning, and hub ctl status
   backup                   Archive ~/.local/share/hub to /mnt/data/backup/hub/ (older -> /mnt/data/archive)
   install-hooks            Symlink .git/hooks/pre-push -> scripts/pre-push
@@ -176,7 +171,7 @@ net-status) cmd_net_status ;;
 test) cmd_test ;;
 build) cmd_build ;;
 deploy) cmd_deploy ;;
-deploy-health) cmd_deploy_health ;;
+deploy-vitals) cmd_deploy_vitals ;;
 status) cmd_status ;;
 backup) cmd_backup ;;
 install-hooks) cmd_install_hooks ;;

@@ -103,7 +103,7 @@ func TestSSEUpdatesUnixSocketBearerAndCommands(t *testing.T) {
 	}
 	mux.HandleFunc("GET /manifest", authWrap(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(model.Manifest{
-			Id:   "rgb",
+			Id:   "rgb-wol",
 			Name: "Desk RGB",
 			Entities: []model.Entity{
 				{Id: "brightness", Label: "Brightness", Type: "number", Access: "rw"},
@@ -141,7 +141,7 @@ func TestSSEUpdatesUnixSocketBearerAndCommands(t *testing.T) {
 		})
 	}))
 
-	sockPath := filepath.Join(t.TempDir(), "rgb.sock")
+	sockPath := filepath.Join(t.TempDir(), "rgb-wol.sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		t.Fatalf("listen unix: %v", err)
@@ -155,7 +155,7 @@ func TestSSEUpdatesUnixSocketBearerAndCommands(t *testing.T) {
 		t.Fatalf("NewJSONStore: %v", err)
 	}
 	_ = st.SaveModule(model.ModuleConfig{
-		Id:          "rgb",
+		Id:          "rgb-wol",
 		Class:       "device",
 		Endpoint:    "unix://" + sockPath,
 		BearerToken: wantToken,
@@ -176,13 +176,13 @@ func TestSSEUpdatesUnixSocketBearerAndCommands(t *testing.T) {
 	defer mgr.Stop()
 
 	waitUntil(t, 2*time.Second, func() bool {
-		mod, ok := mgr.GetModule("rgb")
+		mod, ok := mgr.GetModule("rgb-wol")
 		return ok && mod.Online && mod.State.Values["brightness"] == float64(30)
 	})
 
 	ssePush <- 85
 	waitUntil(t, 2*time.Second, func() bool {
-		mod, _ := mgr.GetModule("rgb")
+		mod, _ := mgr.GetModule("rgb-wol")
 		return mod.State.Values["brightness"] == float64(85)
 	})
 
@@ -192,17 +192,17 @@ func TestSSEUpdatesUnixSocketBearerAndCommands(t *testing.T) {
 		t.Fatalf("expected broker event on SSE state update")
 	}
 
-	res, err := mgr.Command(ctx, "rgb", model.CommandRequest{Entity: "brightness", Value: 50, Actor: "hub:cli"})
+	res, err := mgr.Command(ctx, "rgb-wol", model.CommandRequest{Entity: "brightness", Value: 50, Actor: "hub:cli"})
 	if err != nil || !res.Ok || res.Outcome != "queued" {
 		t.Fatalf("Command queued result = %+v err=%v", res, err)
 	}
-	badRes, err := mgr.Command(ctx, "rgb", model.CommandRequest{Entity: "bad"})
+	badRes, err := mgr.Command(ctx, "rgb-wol", model.CommandRequest{Entity: "bad"})
 	if err != nil || badRes.Ok || badRes.Outcome != "rejected" {
 		t.Fatalf("Command rejected result = %+v err=%v", badRes, err)
 	}
 
 	_ = srv.Close()
-	offRes, _ := mgr.Command(ctx, "rgb", model.CommandRequest{Entity: "brightness", Value: 10})
+	offRes, _ := mgr.Command(ctx, "rgb-wol", model.CommandRequest{Entity: "brightness", Value: 10})
 	if offRes.Ok || offRes.Outcome != "offline" {
 		t.Fatalf("Command offline result = %+v", offRes)
 	}

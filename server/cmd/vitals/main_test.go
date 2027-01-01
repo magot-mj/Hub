@@ -8,7 +8,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
-	"hub/server/cmd/sys-health/collectors"
+	"hub/server/cmd/vitals/collectors"
 	"hub/server/internal/model"
 	"math/big"
 	"net/http"
@@ -41,7 +41,7 @@ func writeTempLeafCert(t *testing.T, path string, notAfter time.Time) {
 	}
 }
 
-func TestSysHealthEndpoints(t *testing.T) {
+func TestVitalsEndpoints(t *testing.T) {
 	dir := t.TempDir()
 	certPath := filepath.Join(dir, "cert.pem")
 	writeTempLeafCert(t, certPath, time.Now().Add(48*time.Hour))
@@ -68,8 +68,8 @@ func TestSysHealthEndpoints(t *testing.T) {
 	}
 
 	cfg := collectors.Config{
-		Id:         "system",
-		Name:       "System",
+		Id:         "vitals",
+		Name:       "Vitals",
 		Group:      "System",
 		Mounts:     []collectors.MountSpec{{Id: "tmp", Label: "Temp", Path: dir, Primary: true}},
 		Certs:      []collectors.CertSpec{{Id: "hub", Label: "TLS Cert", Path: certPath, Primary: true}},
@@ -98,7 +98,7 @@ func TestSysHealthEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &mf); err != nil {
 		t.Fatalf("manifest json: %v", err)
 	}
-	if mf.Id != "system" || len(mf.Entities) < 7 {
+	if mf.Id != "vitals" || len(mf.Entities) < 7 {
 		t.Fatalf("unexpected manifest: %+v", mf)
 	}
 

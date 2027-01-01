@@ -9,12 +9,15 @@ import (
 	"time"
 )
 
+const maxSceneDepth = 8
+
 func Validate(auto *model.Automations) error {
 	if auto == nil {
 		return errors.New("automations cannot be nil")
 	}
 
 	sceneIds := make(map[string]bool, len(auto.Scenes))
+	scenesById := make(map[string]model.Scene, len(auto.Scenes))
 	for i, sc := range auto.Scenes {
 		if !isValidId(sc.Id) {
 			return fmt.Errorf("scenes[%d]: invalid id %q", i, sc.Id)
@@ -25,12 +28,23 @@ func Validate(auto *model.Automations) error {
 		if len(sc.Steps) == 0 {
 			return fmt.Errorf("scene %q: at least one step is required", sc.Id)
 		}
+		sceneIds[sc.Id] = true
+		scenesById[sc.Id] = sc
+	}
+
+	for _, sc := range auto.Scenes {
 		for j, st := range sc.Steps {
-			if err := validateStep(st, fmt.Sprintf("scene %q step[%d]", sc.Id, j)); err != nil {
+			if err := validateStep(st, scenesById, fmt.Sprintf("scene %q step[%d]", sc.Id, j)); err != nil {
 				return err
 			}
 		}
-		sceneIds[sc.Id] = true
+	}
+
+	for _, sc := range auto.Scenes {
+		visiting := map[string]bool{sc.Id: true}
+		if err := validateSceneRefs(sc.Id, sc.Steps, scenesById, 1, visiting); err != nil {
+			return err
+		}
 	}
 
 	schedIds := make(map[string]bool, len(auto.Schedules))
@@ -127,7 +141,12 @@ func Validate(auto *model.Automations) error {
 			return fmt.Errorf("rule %q: unknown thenSceneId %q", r.Id, r.ThenSceneId)
 		}
 		for j, st := range r.ThenSteps {
-			if err := validateStep(st, fmt.Sprintf("rule %q thenSteps[%d]", r.Id, j)); err != nil {
+			if err := validateStep(st, scenesById, fmt.Sprintf("rule %q thenSteps[%d]", r.Id, j)); err != nil {
+				return err
+			}
+		}
+		if len(r.ThenSteps) > 0 {
+			if err := validateSceneRefs("rule:"+r.Id, r.ThenSteps, scenesById, 1, map[string]bool{}); err != nil {
 				return err
 			}
 		}
@@ -137,12 +156,52 @@ func Validate(auto *model.Automations) error {
 	return nil
 }
 
-func validateStep(st model.SceneStep, label string) error {
-	if _, _, ok := parseTarget(st.Target); !ok {
-		return fmt.Errorf("%s: invalid target %q (want <module>.<entity>)", label, st.Target)
+func validateStep(st model.SceneStep, scenesById map[string]model.Scene, label string) error {
+	hasTarget := strings.TrimSpace(st.Target) != ""
+	hasScene := strings.TrimSpace(st.SceneId) != ""
+	if hasTarget == hasScene {
+		return fmt.Errorf("%s: set exactly one of target or sceneId", label)
+	}
+	if hasScene {
+		if _, ok := scenesById[st.SceneId]; !ok {
+			return fmt.Errorf("%s: unknown sceneId %q", label, st.SceneId)
+		}
+		if st.Value != nil {
+			return fmt.Errorf("%s: sceneId step cannot specify value", label)
+		}
+	} else {
+		if _, _, ok := parseTarget(st.Target); !ok {
+			return fmt.Errorf("%s: invalid target %q (want <module>.<entity>)", label, st.Target)
+		}
 	}
 	if st.DelayMs < 0 {
 		return fmt.Errorf("%s: delayMs cannot be negative", label)
+	}
+	return nil
+}
+
+func validateSceneRefs(owner string, steps []model.SceneStep, scenesById map[string]model.Scene, depth int, visiting map[string]bool) error {
+	for _, st := range steps {
+		sid := strings.TrimSpace(st.SceneId)
+		if sid == "" {
+			continue
+		}
+		if visiting[sid] {
+			return fmt.Errorf("scene %q: cycle detected involving %q", owner, sid)
+		}
+		if depth > maxSceneDepth {
+			return fmt.Errorf("scene %q: nesting depth exceeds maximum of %d", owner, maxSceneDepth)
+		}
+		sub, ok := scenesById[sid]
+		if !ok {
+			return fmt.Errorf("scene %q: unknown sceneId %q", owner, sid)
+		}
+		visiting[sid] = true
+		if err := validateSceneRefs(owner, sub.Steps, scenesById, depth+1, visiting); err != nil {
+			delete(visiting, sid)
+			return err
+		}
+		delete(visiting, sid)
 	}
 	return nil
 }

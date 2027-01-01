@@ -2,6 +2,7 @@ package automation
 
 import (
 	"context"
+	"errors"
 	"hub/server/internal/broker"
 	"hub/server/internal/model"
 	"hub/server/internal/registry"
@@ -211,9 +212,9 @@ func TestSceneRelativeDelaysAndPartialFailure(t *testing.T) {
 			Id:   "evening",
 			Name: "Evening",
 			Steps: []model.SceneStep{
-				{Target: "rgb.power", Value: true, DelayMs: 0},
+				{Target: "rgb-wol.power", Value: true, DelayMs: 0},
 				{Target: "speaker.vol", Value: 30, DelayMs: 5000},
-				{Target: "rgb.brightness", Value: 40, DelayMs: 3000},
+				{Target: "rgb-wol.brightness", Value: 40, DelayMs: 3000},
 			},
 		}},
 	}
@@ -262,12 +263,12 @@ func TestSceneCancelSupersedeAndCancelAll(t *testing.T) {
 	auto := &model.Automations{
 		Scenes: []model.Scene{
 			{Id: "a", Steps: []model.SceneStep{
-				{Target: "rgb.power", Value: true},
-				{Target: "rgb.brightness", Value: 10, DelayMs: 5000},
+				{Target: "rgb-wol.power", Value: true},
+				{Target: "rgb-wol.brightness", Value: 10, DelayMs: 5000},
 			}},
 			{Id: "b", Steps: []model.SceneStep{
 				{Target: "netlock.all.lock", Value: 30},
-				{Target: "rgb.color", Value: "#ffb366", DelayMs: 5000},
+				{Target: "rgb-wol.color", Value: "#ffb366", DelayMs: 5000},
 			}},
 		},
 	}
@@ -324,7 +325,7 @@ func TestScheduleTimezoneAndSkipMissedRuns(t *testing.T) {
 			Days:     []int{1},
 			Time:     "20:30",
 			Timezone: "America/Vancouver",
-			Target:   "rgb.power",
+			Target:   "rgb-wol.power",
 			Value:    false,
 		}},
 	}
@@ -357,7 +358,7 @@ func TestRuleEdgeTriggerForHoldAndFlapReset(t *testing.T) {
 			WhenOp:     "eq",
 			WhenValue:  true,
 			ForMs:      2000,
-			ThenSteps:  []model.SceneStep{{Target: "rgb.power", Value: true}},
+			ThenSteps:  []model.SceneStep{{Target: "rgb-wol.power", Value: true}},
 		}},
 	}
 	_, clk, reg, _ := newTestEngine(t, t0, auto)
@@ -392,7 +393,7 @@ func TestRuleGuardsAndCooldown(t *testing.T) {
 	auto := &model.Automations{
 		Scenes: []model.Scene{{
 			Id:    "night-glow",
-			Steps: []model.SceneStep{{Target: "rgb.power", Value: true}},
+			Steps: []model.SceneStep{{Target: "rgb-wol.power", Value: true}},
 		}},
 		Rules: []model.Rule{{
 			Id:         "night-entry",
@@ -402,14 +403,14 @@ func TestRuleGuardsAndCooldown(t *testing.T) {
 			WhenValue:  true,
 			CooldownMs: int64((30 * time.Minute) / time.Millisecond),
 			Guards: []model.RuleGuard{
-				{Type: "entity", Entity: "rgb.power", Op: "eq", Value: false},
+				{Type: "entity", Entity: "rgb-wol.power", Op: "eq", Value: false},
 				{Type: "time", After: "22:00", Before: "06:00"},
 			},
 			ThenSceneId: "night-glow",
 		}},
 	}
 	_, clk, reg, _ := newTestEngine(t, tDay, auto)
-	reg.setState("rgb", map[string]any{"power": false})
+	reg.setState("rgb-wol", map[string]any{"power": false})
 
 	// 14:00 -> blocked by time guard (22:00..06:00).
 	reg.setState("presence", map[string]any{"occupied": true})
@@ -418,17 +419,17 @@ func TestRuleGuardsAndCooldown(t *testing.T) {
 	}
 	reg.setState("presence", map[string]any{"occupied": false})
 
-	// 23:00 with rgb.power=true -> blocked by entity guard.
+	// 23:00 with rgb-wol.power=true -> blocked by entity guard.
 	clk.Jump(9 * time.Hour)
-	reg.setState("rgb", map[string]any{"power": true})
+	reg.setState("rgb-wol", map[string]any{"power": true})
 	reg.setState("presence", map[string]any{"occupied": true})
 	if len(reg.commands()) != 0 {
-		t.Fatalf("trigger should be blocked when rgb.power is true")
+		t.Fatalf("trigger should be blocked when rgb-wol.power is true")
 	}
 	reg.setState("presence", map[string]any{"occupied": false})
 
-	// 23:00 with rgb.power=false -> fires!
-	reg.setState("rgb", map[string]any{"power": false})
+	// 23:00 with rgb-wol.power=false -> fires!
+	reg.setState("rgb-wol", map[string]any{"power": false})
 	reg.setState("presence", map[string]any{"occupied": true})
 	if len(reg.commands()) != 1 {
 		t.Fatalf("expected rule to fire at 23:00, got %d", len(reg.commands()))
@@ -462,9 +463,9 @@ func TestSceneProgressAndStepErrorEvents(t *testing.T) {
 			Id:   "seq",
 			Name: "Seq",
 			Steps: []model.SceneStep{
-				{Target: "rgb.power", Value: true, DelayMs: 0},
+				{Target: "rgb-wol.power", Value: true, DelayMs: 0},
 				{Target: "speaker.vol", Value: 30, DelayMs: 2000},
-				{Target: "rgb.brightness", Value: 40, DelayMs: 2000},
+				{Target: "rgb-wol.brightness", Value: 40, DelayMs: 2000},
 			},
 		}},
 	})
@@ -537,5 +538,90 @@ func TestDottedEntityIdsInSceneAndRule(t *testing.T) {
 	cmds = reg.commands()
 	if len(cmds) != 2 || cmds[1].ModuleId != "netlock" || cmds[1].Entity != "default.freeze" {
 		t.Fatalf("expected dotted rule to dispatch scene, got %+v", cmds)
+	}
+}
+
+func TestNestedScenesTemplateAndSchedule(t *testing.T) {
+	loc, err := time.LoadLocation("America/Vancouver")
+	if err != nil {
+		t.Fatalf("LoadLocation: %v", err)
+	}
+	t0 := time.Date(2026, 12, 28, 21, 59, 0, 0, loc) // Monday 21:59 local
+	auto := &model.Automations{
+		Scenes: []model.Scene{
+			{
+				Id:       "tpl",
+				Name:     "Dim Template",
+				Template: true,
+				Steps: []model.SceneStep{
+					{Target: "rgb-wol.power", Value: true, DelayMs: 1000},
+					{Target: "rgb-wol.brightness", Value: 25, DelayMs: 2000},
+				},
+			},
+			{
+				Id:   "bedtime",
+				Name: "Bedtime",
+				Steps: []model.SceneStep{
+					{Target: "netlock.default.lock", Value: 60, DelayMs: 0},
+					{SceneId: "tpl", DelayMs: 3000},
+				},
+			},
+		},
+		Schedules: []model.Schedule{
+			{
+				Id:      "nightly-tpl",
+				Name:    "Nightly Template",
+				Enabled: true,
+				Days:    []int{1},
+				Time:    "22:00",
+				SceneId: "tpl",
+			},
+		},
+	}
+	eng, clk, reg, _ := newTestEngine(t, t0, auto)
+
+	if _, err := eng.RunScene(context.Background(), "tpl", "hub:web"); !errors.Is(err, ErrSceneIsTemplate) {
+		t.Fatalf("RunScene(tpl) err = %v, want ErrSceneIsTemplate", err)
+	}
+	if len(reg.commands()) != 0 {
+		t.Fatalf("expected 0 commands after rejected template run, got %+v", reg.commands())
+	}
+
+	info, err := eng.RunScene(context.Background(), "bedtime", "hub:web")
+	if err != nil {
+		t.Fatalf("RunScene(bedtime): %v", err)
+	}
+	if info.TotalSteps != 3 || info.CompletedSteps != 1 {
+		t.Fatalf("bedtime initial RunInfo = %+v, want 1/3", info)
+	}
+
+	// Outer delay 3000ms + inner first step delay 1000ms = 4000ms total.
+	clk.Advance(3 * time.Second)
+	if len(reg.commands()) != 1 {
+		t.Fatalf("at +3s expected 1 command, got %+v", reg.commands())
+	}
+	clk.Advance(1 * time.Second)
+	cmds := reg.commands()
+	if len(cmds) != 2 || cmds[1].ModuleId != "rgb-wol" || cmds[1].Entity != "power" || cmds[1].Value != true {
+		t.Fatalf("at +4s expected rgb-wol.power=true, got %+v", cmds)
+	}
+	clk.Advance(2 * time.Second)
+	cmds = reg.commands()
+	if len(cmds) != 3 || cmds[2].ModuleId != "rgb-wol" || cmds[2].Entity != "brightness" || cmds[2].Value != float64(25) {
+		t.Fatalf("at +6s expected rgb-wol.brightness=25, got %+v", cmds)
+	}
+	if len(eng.ActiveRuns()) != 0 {
+		t.Fatalf("expected bedtime run complete, active=%+v", eng.ActiveRuns())
+	}
+
+	// Advance to 22:00 (54s remaining from 21:59:06) + 3s for both template steps.
+	clk.Advance(54 * time.Second)
+	if len(reg.commands()) != 3 {
+		t.Fatalf("at 22:00 expected inner 1s delay before first template command, got %+v", reg.commands())
+	}
+	clk.Advance(3 * time.Second)
+	cmds = reg.commands()
+	if len(cmds) != 5 || cmds[3].Entity != "power" || cmds[4].Entity != "brightness" {
+		t.Fatalf("expected schedule to run template steps, got %+v", cmds)
 	}
 }

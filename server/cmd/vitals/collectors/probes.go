@@ -45,7 +45,7 @@ func (c *ProbeCollector) loadSpecs() []ProbeSpec {
 		}
 		var spec ProbeSpec
 		if err := json.Unmarshal(raw, &spec); err != nil {
-			log.Printf("sys-health: invalid probe %s: %v", e.Name(), err)
+			log.Printf("vitals: invalid probe %s: %v", e.Name(), err)
 			continue
 		}
 		if strings.TrimSpace(spec.Id) == "" || len(spec.Command) == 0 || strings.TrimSpace(spec.Command[0]) == "" {
@@ -75,12 +75,12 @@ func (c *ProbeCollector) Collect(ctx context.Context) (map[string]any, error) {
 		raw, err := cmd.Output()
 		cancel()
 		if err != nil {
-			log.Printf("sys-health: probe %s failed: %v", spec.Id, err)
+			log.Printf("vitals: probe %s failed: %v", spec.Id, err)
 			continue
 		}
 		var vals map[string]any
 		if err := json.Unmarshal(raw, &vals); err != nil {
-			log.Printf("sys-health: probe %s invalid JSON: %v", spec.Id, err)
+			log.Printf("vitals: probe %s invalid JSON: %v", spec.Id, err)
 			continue
 		}
 		for k, v := range vals {

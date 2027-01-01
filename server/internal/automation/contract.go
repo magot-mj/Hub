@@ -7,7 +7,10 @@ import (
 	"time"
 )
 
-var ErrSceneNotFound = errors.New("scene not found")
+var (
+	ErrSceneNotFound   = errors.New("scene not found")
+	ErrSceneIsTemplate = errors.New("template scene cannot be run directly")
+)
 
 type Timer interface {
 	Stop() bool

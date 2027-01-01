@@ -101,15 +101,17 @@ type CommandResult struct {
 }
 
 type SceneStep struct {
-	Target  string `json:"target"` // "<moduleId>.<entityId>"
+	Target  string `json:"target,omitempty"`  // "<moduleId>.<entityId>" (mutually exclusive with SceneId)
+	SceneId string `json:"sceneId,omitempty"` // embedded Scene or Template id
 	Value   any    `json:"value,omitempty"`
 	DelayMs int64  `json:"delayMs,omitempty"`
 }
 
 type Scene struct {
-	Id    string      `json:"id"`
-	Name  string      `json:"name"`
-	Steps []SceneStep `json:"steps"`
+	Id       string      `json:"id"`
+	Name     string      `json:"name"`
+	Template bool        `json:"template,omitempty"`
+	Steps    []SceneStep `json:"steps"`
 }
 
 type Schedule struct {

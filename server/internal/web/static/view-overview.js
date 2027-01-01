@@ -437,7 +437,7 @@ function buildModuleCard(mod) {
 export function renderOverview() {
   const sections = [];
 
-  const scenes = state.automations?.scenes || [];
+  const scenes = (state.automations?.scenes || []).filter((sc) => !sc.template);
   if (scenes.length > 0 || state.activeRuns.length > 0) {
     const runMap = new Map(state.activeRuns.map((r) => [r.sceneId, r]));
     const pills = scenes.map((sc) => {

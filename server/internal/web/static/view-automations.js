@@ -385,8 +385,8 @@ function buildValueControl(ent, value, onChange) {
       onchange: () => onChange(sel.value === "" ? undefined : sel.value === "true"),
     }, [
       el("option", { value: "", selected: value === undefined || value === "", text: "Select…" }),
-      el("option", { value: "true", selected: value === true, text: "On (true)" }),
-      el("option", { value: "false", selected: value === false, text: "Off (false)" }),
+      el("option", { value: "true", selected: value === true, text: "On" }),
+      el("option", { value: "false", selected: value === false, text: "Off" }),
     ]);
     return sel;
   }
@@ -444,7 +444,7 @@ function buildValueControl(ent, value, onChange) {
       min: ent.min,
       max: ent.max,
       step: ent.step ?? "any",
-      placeholder: ent.unit ? `Number (${ent.unit})` : "Number",
+      placeholder: ent.unit || "0",
       value: typeof value === "number" ? value : "",
       oninput: () => onChange(inp.value === "" ? undefined : Number(inp.value)),
     });
@@ -453,7 +453,7 @@ function buildValueControl(ent, value, onChange) {
   if (ent.type === "string" && (ent.options || []).length > 0) {
     return buildDrilldownBox({
       value: typeof value === "string" ? value : "",
-      placeholder: "Search app or package…",
+      placeholder: "App or package…",
       disabled: false,
       tree: (ent.options || []).map((o) => ({
         id: o.value,
@@ -475,40 +475,80 @@ function buildValueControl(ent, value, onChange) {
   return inp;
 }
 
-function buildTargetPicker({ target, value, writableOnly, onUpdate }) {
+function buildTargetPicker({ target, sceneId = "", value, writableOnly, allowScenes = false, excludeSceneId = "", onUpdate }) {
   const mods = modulesWithEntities(writableOnly);
+  const availScenes = allowScenes
+    ? (state.automations?.scenes || []).filter((sc) => sc.id !== excludeSceneId)
+    : [];
   const dot = String(target || "").indexOf(".");
   const initMod = dot > 0 ? target.slice(0, dot) : "";
   const initEnt = dot > 0 ? target.slice(dot + 1) : "";
   const knownMod = mods.some((m) => m.config.id === initMod);
 
-  let curMod = !target ? "" : (knownMod ? initMod : "__custom__");
-  let curEnt = knownMod ? initEnt : "";
+  let curMod = sceneId && allowScenes ? "__scene__" : (!target ? "" : (knownMod ? initMod : "__custom__"));
+  let curEnt = curMod === initMod ? initEnt : "";
   let curCustom = curMod === "__custom__" ? target : "";
+  let curScene = curMod === "__scene__" ? sceneId : "";
   let curVal = value;
 
   const wrap = el("div", { class: "auto-picker-grid" });
 
   const render = () => {
+    const modOpts = [
+      el("option", { value: "", selected: curMod === "", text: "Module…" }),
+    ];
+    if (allowScenes) {
+      modOpts.push(el("option", {
+        value: "__scene__",
+        selected: curMod === "__scene__",
+        disabled: availScenes.length === 0 && curMod !== "__scene__",
+        text: "Scene",
+      }));
+    }
+    modOpts.push(
+      ...mods.map((m) => el("option", {
+        value: m.config.id,
+        selected: curMod === m.config.id,
+        text: m.manifest?.name || m.config.name || m.config.id,
+      })),
+      el("option", { value: "__custom__", selected: curMod === "__custom__", text: "Custom…" })
+    );
+
     const modSel = el("select", {
       class: "field",
       onchange: () => {
         curMod = modSel.value;
         curEnt = "";
         curCustom = "";
+        curScene = "";
         curVal = undefined;
-        onUpdate("", undefined);
+        onUpdate("", undefined, "");
         render();
       },
-    }, [
-      el("option", { value: "", selected: curMod === "", text: "Module…" }),
-      ...mods.map((m) => el("option", {
-        value: m.config.id,
-        selected: curMod === m.config.id,
-        text: m.manifest?.name || m.config.name || m.config.id,
-      })),
-      el("option", { value: "__custom__", selected: curMod === "__custom__", text: "Custom…" }),
-    ]);
+    }, modOpts);
+
+    if (curMod === "__scene__") {
+      wrap.classList.add("no-val");
+      const sceneBox = buildDrilldownBox({
+        value: curScene,
+        placeholder: "Scene…",
+        disabled: availScenes.length === 0,
+        tree: availScenes.map((sc) => ({
+          id: sc.id,
+          label: sc.name || sc.id,
+          value: sc.id,
+          sub: sc.template ? "Template" : "",
+        })),
+        mode: "flat",
+        onSelect: (sid) => {
+          curScene = sid;
+          onUpdate("", undefined, sid);
+          render();
+        },
+      });
+      wrap.replaceChildren(modSel, sceneBox);
+      return;
+    }
 
     if (curMod === "__custom__") {
       wrap.classList.remove("no-val");
@@ -516,9 +556,9 @@ function buildTargetPicker({ target, value, writableOnly, onUpdate }) {
         class: "field",
         placeholder: "module.entity",
         value: curCustom,
-        oninput: () => { curCustom = custTarget.value.trim(); onUpdate(curCustom, curVal); },
+        oninput: () => { curCustom = custTarget.value.trim(); onUpdate(curCustom, curVal, ""); },
       });
-      const custVal = buildValueControl(null, curVal, (v) => { curVal = v; onUpdate(curCustom, curVal); });
+      const custVal = buildValueControl(null, curVal, (v) => { curVal = v; onUpdate(curCustom, curVal, ""); });
       wrap.replaceChildren(modSel, custTarget, custVal);
       return;
     }
@@ -534,7 +574,7 @@ function buildTargetPicker({ target, value, writableOnly, onUpdate }) {
       onSelect: (entId) => {
         curEnt = entId;
         curVal = undefined;
-        onUpdate(curMod && curEnt ? `${curMod}.${curEnt}` : "", undefined);
+        onUpdate(curMod && curEnt ? `${curMod}.${curEnt}` : "", undefined, "");
         render();
       },
     });
@@ -546,7 +586,7 @@ function buildTargetPicker({ target, value, writableOnly, onUpdate }) {
       wrap.replaceChildren(modSel, entBox);
     } else {
       const valEl = entMeta
-        ? buildValueControl(entMeta, curVal, (v) => { curVal = v; onUpdate(`${curMod}.${curEnt}`, curVal); })
+        ? buildValueControl(entMeta, curVal, (v) => { curVal = v; onUpdate(`${curMod}.${curEnt}`, curVal, ""); })
         : el("input", { class: "field", disabled: true, placeholder: "Value" });
       wrap.replaceChildren(modSel, entBox, valEl);
     }
@@ -587,15 +627,16 @@ function cloneAutomations() {
   return JSON.parse(JSON.stringify(state.automations || { scenes: [], schedules: [], rules: [] }));
 }
 
-function buildSceneEditor(existing) {
-  const draft = existing
-    ? JSON.parse(JSON.stringify(existing))
-    : { id: "", name: "", steps: [{ target: "", value: undefined, delayMs: 0 }] };
+function buildSceneEditor(existing, draftOverride = null) {
+  const source = draftOverride || existing;
+  const draft = source
+    ? JSON.parse(JSON.stringify(source))
+    : { id: "", name: "", template: false, steps: [{ target: "", value: undefined, delayMs: 0 }] };
   const isNew = !existing;
 
   const nameIn = el("input", {
     class: "field",
-    placeholder: "Scene name (e.g. Evening Glow)",
+    placeholder: "Name",
     value: draft.name,
     oninput: () => { draft.name = nameIn.value; },
   });
@@ -609,15 +650,28 @@ function buildSceneEditor(existing) {
         min: 0,
         step: 0.5,
         value: (st.delayMs || 0) / 1000,
-        title: "Delay after previous step (seconds)",
+        title: "Delay (s)",
         oninput: () => { st.delayMs = Math.max(0, Math.round(Number(delIn.value || 0) * 1000)); },
       });
       return el("div", { class: "auto-step-row" }, [
         buildTargetPicker({
-          target: st.target,
+          target: st.target || "",
+          sceneId: st.sceneId || "",
           value: st.value,
           writableOnly: true,
-          onUpdate: (t, v) => { st.target = t; st.value = v; },
+          allowScenes: true,
+          excludeSceneId: isNew ? "" : draft.id,
+          onUpdate: (t, v, sid) => {
+            if (sid) {
+              st.sceneId = sid;
+              delete st.target;
+              delete st.value;
+            } else {
+              delete st.sceneId;
+              st.target = t;
+              st.value = v;
+            }
+          },
         }),
         el("div", { class: "row" }, [
           delIn,
@@ -647,12 +701,12 @@ function buildSceneEditor(existing) {
           if (!modId) return;
           const captured = captureModuleSteps(modId);
           if (captured.length === 0) return;
-          if (draft.steps.length === 1 && !draft.steps[0].target) draft.steps = captured;
+          if (draft.steps.length === 1 && !draft.steps[0].target && !draft.steps[0].sceneId) draft.steps = captured;
           else draft.steps.push(...captured);
           renderSteps();
         },
       }, [
-        el("option", { value: "", selected: true, text: "+ Capture state…" }),
+        el("option", { value: "", selected: true, text: "+ Capture" }),
         ...captureMods.map((m) => el("option", {
           value: m.config.id,
           text: m.manifest?.name || m.config.name || m.config.id,
@@ -661,9 +715,14 @@ function buildSceneEditor(existing) {
     : null;
 
   return el("div", { class: "card stack-sm" }, [
-    el("strong", { text: isNew ? "New Scene" : `Edit Scene: ${existing.name || existing.id}` }),
+    el("div", { class: "row-between" }, [
+      el("strong", { text: isNew ? "New Scene" : "Edit Scene" }),
+      el("div", { class: "row", style: "gap:8px" }, [
+        el("span", { class: "small muted", text: "Template" }),
+        buildToggle(Boolean(draft.template), false, (v) => { draft.template = v; }),
+      ]),
+    ]),
     nameIn,
-    el("div", { class: "dim small", text: "Steps run in order; delay is relative to the previous step." }),
     stepsBox,
     el("div", { class: "row-between wrap" }, [
       el("div", { class: "row wrap" }, [
@@ -697,14 +756,12 @@ function buildSceneEditor(existing) {
 }
 
 function buildScheduleEditor(existing) {
-  const scenes = state.automations?.scenes || [];
   const draft = existing
     ? JSON.parse(JSON.stringify(existing))
     : { id: "", name: "", enabled: true, days: [1, 2, 3, 4, 5, 6, 7], time: "21:00", sceneId: "", target: "", value: undefined };
   const isNew = !existing;
-  let mode = draft.target ? "target" : (scenes.length > 0 ? "scene" : "target");
 
-  const nameIn = el("input", { class: "field", placeholder: "Schedule name", value: draft.name, oninput: () => { draft.name = nameIn.value; } });
+  const nameIn = el("input", { class: "field", placeholder: "Name", value: draft.name, oninput: () => { draft.name = nameIn.value; } });
   const timeIn = el("input", { type: "time", class: "field", value: draft.time || "21:00", onchange: () => { draft.time = timeIn.value; } });
   const daysRow = el("div", { class: "row wrap" });
   const renderDays = () => {
@@ -725,34 +782,30 @@ function buildScheduleEditor(existing) {
   };
   renderDays();
 
-  const actionBox = el("div", { class: "stack-sm" });
-  const renderAction = () => {
-    const modeRow = el("div", { class: "seg-group" }, [
-      el("button", { type: "button", class: `seg-btn${mode === "scene" ? " active" : ""}`, text: "Run Scene", disabled: scenes.length === 0, onclick: () => { mode = "scene"; draft.target = ""; draft.value = undefined; renderAction(); } }),
-      el("button", { type: "button", class: `seg-btn${mode === "target" ? " active" : ""}`, text: "Direct Command", onclick: () => { mode = "target"; draft.sceneId = ""; renderAction(); } }),
-    ]);
-    if (mode === "scene") {
-      const sel = el("select", { class: "field", onchange: () => { draft.sceneId = sel.value; } }, [
-        el("option", { value: "", selected: !draft.sceneId, text: "Select scene…" }),
-        ...scenes.map((sc) => el("option", { value: sc.id, selected: draft.sceneId === sc.id, text: sc.name || sc.id })),
-      ]);
-      actionBox.replaceChildren(modeRow, sel);
-    } else {
-      actionBox.replaceChildren(modeRow, buildTargetPicker({
-        target: draft.target,
-        value: draft.value,
-        writableOnly: true,
-        onUpdate: (t, v) => { draft.target = t; draft.value = v; },
-      }));
-    }
-  };
-  renderAction();
+  const picker = buildTargetPicker({
+    target: draft.target || "",
+    sceneId: draft.sceneId || "",
+    value: draft.value,
+    writableOnly: true,
+    allowScenes: true,
+    onUpdate: (t, v, sid) => {
+      if (sid) {
+        draft.sceneId = sid;
+        draft.target = "";
+        draft.value = undefined;
+      } else {
+        draft.sceneId = "";
+        draft.target = t;
+        draft.value = v;
+      }
+    },
+  });
 
   return el("div", { class: "card stack-sm" }, [
-    el("strong", { text: isNew ? "New Schedule" : `Edit Schedule: ${existing.name || existing.id}` }),
+    el("strong", { text: isNew ? "New Schedule" : "Edit Schedule" }),
     nameIn,
     el("div", { class: "row-between wrap" }, [daysRow, timeIn]),
-    actionBox,
+    picker,
     el("div", { class: "row", style: "justify-content:flex-end" }, [
       el("button", { type: "button", class: "btn btn-ghost small", text: "Cancel", onclick: () => { state.editingAuto = null; renderAutomations(); } }),
       el("button", {
@@ -763,8 +816,12 @@ function buildScheduleEditor(existing) {
           const next = cloneAutomations();
           if (isNew) draft.id = slugifyId(draft.name, `sched-${Date.now() % 10000}`);
           if (!draft.name.trim()) draft.name = draft.id;
-          if (mode === "scene") { draft.target = ""; draft.value = undefined; }
-          else { draft.sceneId = ""; }
+          if (draft.sceneId) {
+            draft.target = "";
+            draft.value = undefined;
+          } else {
+            draft.sceneId = "";
+          }
           const i = next.schedules.findIndex((s) => s.id === draft.id);
           if (i >= 0) next.schedules[i] = draft;
           else next.schedules.push(draft);
@@ -785,23 +842,27 @@ function buildRuleEditor(existing) {
   let guardAfter = timeGuard.after || "";
   let guardBefore = timeGuard.before || "";
 
-  const nameIn = el("input", { class: "field", placeholder: "Rule name (e.g. Evening Entry)", value: draft.name, oninput: () => { draft.name = nameIn.value; } });
+  const nameIn = el("input", { class: "field", placeholder: "Name", value: draft.name, oninput: () => { draft.name = nameIn.value; } });
   const opSel = el("select", { class: "field", onchange: () => { draft.whenOp = opSel.value; } },
     ["eq", "neq", "gt", "gte", "lt", "lte"].map((o) => el("option", { value: o, selected: draft.whenOp === o, text: o }))
   );
-  const forIn = el("input", { type: "number", class: "field", min: 0, placeholder: "Hold (s)", value: (draft.forMs || 0) / 1000, oninput: () => { draft.forMs = Math.max(0, Math.round(Number(forIn.value || 0) * 1000)); } });
-  const coolIn = el("input", { type: "number", class: "field", min: 0, placeholder: "Cooldown (min)", value: (draft.cooldownMs || 0) / 60000, oninput: () => { draft.cooldownMs = Math.max(0, Math.round(Number(coolIn.value || 0) * 60000)); } });
+  const forIn = el("input", { type: "number", class: "field", min: 0, placeholder: "0", value: (draft.forMs || 0) / 1000, oninput: () => { draft.forMs = Math.max(0, Math.round(Number(forIn.value || 0) * 1000)); } });
+  const coolIn = el("input", { type: "number", class: "field", min: 0, placeholder: "0", value: (draft.cooldownMs || 0) / 60000, oninput: () => { draft.cooldownMs = Math.max(0, Math.round(Number(coolIn.value || 0) * 60000)); } });
   const afterIn = el("input", { type: "time", class: "field", value: guardAfter, onchange: () => { guardAfter = afterIn.value; } });
   const beforeIn = el("input", { type: "time", class: "field", value: guardBefore, onchange: () => { guardBefore = beforeIn.value; } });
   const sceneSel = el("select", { class: "field", onchange: () => { draft.thenSceneId = sceneSel.value; } }, [
-    el("option", { value: "", selected: !draft.thenSceneId, text: "Select scene…" }),
-    ...scenes.map((sc) => el("option", { value: sc.id, selected: draft.thenSceneId === sc.id, text: sc.name || sc.id })),
+    el("option", { value: "", selected: !draft.thenSceneId, text: "Scene…" }),
+    ...scenes.map((sc) => el("option", {
+      value: sc.id,
+      selected: draft.thenSceneId === sc.id,
+      text: `${sc.name || sc.id}${sc.template ? " · Template" : ""}`,
+    })),
   ]);
 
   return el("div", { class: "card stack-sm" }, [
-    el("strong", { text: isNew ? "New Rule" : `Edit Rule: ${existing.name || existing.id}` }),
+    el("strong", { text: isNew ? "New Rule" : "Edit Rule" }),
     nameIn,
-    el("div", { class: "dim small", text: "When (fires on false → true edge)" }),
+    el("div", { class: "dim small", text: "When" }),
     buildTargetPicker({
       target: draft.whenEntity,
       value: draft.whenValue,
@@ -809,15 +870,15 @@ function buildRuleEditor(existing) {
       onUpdate: (t, v) => { draft.whenEntity = t; draft.whenValue = v; },
     }),
     el("div", { class: "auto-pair-grid" }, [
-      el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Operator" }), opSel]),
-      el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Hold (sec)" }), forIn]),
-      el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Cooldown (min)" }), coolIn]),
+      el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Op" }), opSel]),
+      el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Hold (s)" }), forIn]),
+      el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Cooldown (m)" }), coolIn]),
     ]),
     el("div", { class: "auto-pair-grid" }, [
-      el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Only after (optional)" }), afterIn]),
-      el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Only before (optional)" }), beforeIn]),
+      el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "After" }), afterIn]),
+      el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Before" }), beforeIn]),
     ]),
-    el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Then run scene" }), scenes.length ? sceneSel : el("span", { class: "dim small", text: "Create a scene first." })]),
+    el("div", { class: "entity-row" }, [el("span", { class: "entity-label", text: "Then" }), scenes.length ? sceneSel : el("span", { class: "dim small", text: "No scenes." })]),
     el("div", { class: "row", style: "justify-content:flex-end" }, [
       el("button", { type: "button", class: "btn btn-ghost small", text: "Cancel", onclick: () => { state.editingAuto = null; renderAutomations(); } }),
       el("button", {
@@ -870,7 +931,7 @@ export function renderAutomations() {
 
   if (state.editingAuto) {
     if (state.editingAuto.kind === "scenes") {
-      blocks.push(buildSceneEditor(scenes.find((s) => s.id === state.editingAuto.id)));
+      blocks.push(buildSceneEditor(scenes.find((s) => s.id === state.editingAuto.id), state.editingAuto.draft || null));
     } else if (state.editingAuto.kind === "schedules") {
       blocks.push(buildScheduleEditor(schedules.find((s) => s.id === state.editingAuto.id)));
     } else {
@@ -878,20 +939,45 @@ export function renderAutomations() {
     }
   }
 
+  const sceneLabel = (id) => scenes.find((x) => x.id === id)?.name || id;
+
   if (tab === "scenes") {
     const rows = scenes.length === 0
-      ? [el("p", { class: "muted small", text: "No scenes yet." })]
+      ? [el("p", { class: "muted small", text: "No scenes." })]
       : scenes.map((sc) => {
           const active = runMap.get(sc.id);
           const totalSec = ((sc.steps || []).reduce((a, st) => a + (st.delayMs || 0), 0) / 1000);
           const meta = `${sc.steps.length} step${sc.steps.length === 1 ? "" : "s"}${totalSec > 0 ? ` · ${totalSec}s` : ""}`;
           return el("div", { class: "auto-row" }, [
             el("div", { class: "stack-sm", style: "gap:2px" }, [
-              el("strong", { text: sc.name || sc.id }),
+              el("div", { class: "row", style: "gap:8px" }, [
+                el("strong", { text: sc.name || sc.id }),
+                sc.template ? el("span", { class: "pill", text: "Template" }) : null,
+              ]),
               el("span", { class: "dim small mono", text: active ? `running ${active.completedSteps}/${active.totalSteps} · ${meta}` : meta }),
             ]),
             el("div", { class: "row" }, [
-              el("button", { type: "button", class: `btn small${active ? " btn-danger" : ""}`, text: active ? "Cancel" : "Run", onclick: () => (active ? cancelScene(sc.id) : runScene(sc.id)) }),
+              !sc.template
+                ? el("button", { type: "button", class: `btn small${active ? " btn-danger" : ""}`, text: active ? "Cancel" : "Run", onclick: () => (active ? cancelScene(sc.id) : runScene(sc.id)) })
+                : null,
+              el("button", {
+                type: "button",
+                class: "btn btn-ghost small",
+                text: "Duplicate",
+                onclick: () => {
+                  state.editingAuto = {
+                    kind: "scenes",
+                    id: null,
+                    draft: {
+                      id: "",
+                      name: `${sc.name || sc.id} Copy`,
+                      template: Boolean(sc.template),
+                      steps: JSON.parse(JSON.stringify(sc.steps || [])),
+                    },
+                  };
+                  renderAutomations();
+                },
+              }),
               el("button", { type: "button", class: "btn btn-ghost small", text: "Edit", onclick: () => { state.editingAuto = { kind: "scenes", id: sc.id }; renderAutomations(); } }),
               el("button", {
                 type: "button",
@@ -909,9 +995,11 @@ export function renderAutomations() {
     blocks.push(el("div", { class: "card stack-sm" }, rows));
   } else if (tab === "schedules") {
     const rows = schedules.length === 0
-      ? [el("p", { class: "muted small", text: "No schedules yet." })]
+      ? [el("p", { class: "muted small", text: "No schedules." })]
       : schedules.map((sch) => {
-          const dest = sch.sceneId ? `Scene: ${sch.sceneId}` : `${sch.target}=${formatAutoValue(sch.value)}`;
+          const dest = sch.sceneId
+            ? sceneLabel(sch.sceneId)
+            : (sch.value !== undefined && sch.value !== null ? `${sch.target}=${formatAutoValue(sch.value)}` : sch.target);
           return el("div", { class: "auto-row" }, [
             el("div", { class: "stack-sm", style: "gap:2px" }, [
               el("strong", { text: sch.name || sch.id }),
@@ -941,9 +1029,9 @@ export function renderAutomations() {
     blocks.push(el("div", { class: "card stack-sm" }, rows));
   } else {
     const rows = rules.length === 0
-      ? [el("p", { class: "muted small", text: "No event rules yet." })]
+      ? [el("p", { class: "muted small", text: "No rules." })]
       : rules.map((r) => {
-          const dest = r.thenSceneId ? `Scene: ${r.thenSceneId}` : `${(r.thenSteps || []).length} step(s)`;
+          const dest = r.thenSceneId ? sceneLabel(r.thenSceneId) : `${(r.thenSteps || []).length} step(s)`;
           return el("div", { class: "auto-row" }, [
             el("div", { class: "stack-sm", style: "gap:2px" }, [
               el("strong", { text: r.name || r.id }),

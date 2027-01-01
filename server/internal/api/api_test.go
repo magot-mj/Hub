@@ -205,9 +205,9 @@ func TestSSEEventsSnapshotAndLiveDelta(t *testing.T) {
 		t.Fatalf("first event = %q, want snapshot", ev1)
 	}
 
-	br.Publish(broker.Event{Type: "state", Data: map[string]any{"moduleId": "rgb"}})
+	br.Publish(broker.Event{Type: "state", Data: map[string]any{"moduleId": "rgb-wol"}})
 	ev2, data2 := readEvent()
-	if ev2 != "state" || !strings.Contains(data2, `"rgb"`) {
+	if ev2 != "state" || !strings.Contains(data2, `"rgb-wol"`) {
 		t.Fatalf("second event = (%q, %q)", ev2, data2)
 	}
 }
@@ -488,4 +488,31 @@ func TestAutomationsSaveRunAndCancelAPI(t *testing.T) {
 	if missRec.Code != http.StatusNotFound {
 		t.Fatalf("missing scene = %d, want 404", missRec.Code)
 	}
+
+	// Template scene + outer combo scene referencing template.
+	tplBody := `{"scenes":[{"id":"base","name":"Base","template":true,"steps":[{"target":"lamp.power","value":true}]},{"id":"combo","name":"Combo","steps":[{"sceneId":"base","delayMs":0},{"target":"lamp.brightness","value":30,"delayMs":60000}]}]}`
+	tplPut := httptest.NewRequest(http.MethodPut, "/api/automations", strings.NewReader(tplBody))
+	tplPut.RemoteAddr = loopbackPeer
+	tplPutRec := httptest.NewRecorder()
+	h.ServeHTTP(tplPutRec, tplPut)
+	if tplPutRec.Code != http.StatusOK {
+		t.Fatalf("PUT template automations = %d body=%s", tplPutRec.Code, tplPutRec.Body.String())
+	}
+
+	baseRun := httptest.NewRequest(http.MethodPost, "/api/scenes/base/run", nil)
+	baseRun.RemoteAddr = loopbackPeer
+	baseRunRec := httptest.NewRecorder()
+	h.ServeHTTP(baseRunRec, baseRun)
+	if baseRunRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST template run = %d, want 400 body=%s", baseRunRec.Code, baseRunRec.Body.String())
+	}
+
+	comboRun := httptest.NewRequest(http.MethodPost, "/api/scenes/combo/run", nil)
+	comboRun.RemoteAddr = loopbackPeer
+	comboRunRec := httptest.NewRecorder()
+	h.ServeHTTP(comboRunRec, comboRun)
+	if comboRunRec.Code != http.StatusOK || !strings.Contains(comboRunRec.Body.String(), `"totalSteps":2`) || !strings.Contains(comboRunRec.Body.String(), `"completedSteps":1`) {
+		t.Fatalf("POST combo run = %d body=%s", comboRunRec.Code, comboRunRec.Body.String())
+	}
+	_ = srv.engine.CancelAll()
 }

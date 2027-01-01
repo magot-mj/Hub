@@ -246,7 +246,11 @@ func (c *client) cmdScene(args []string, stdout io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "Scenes: %d\n", len(snap.Automations.Scenes))
 		for _, sc := range snap.Automations.Scenes {
-			fmt.Fprintf(stdout, "  %-18s %-22s %d step(s)%s\n", sc.Id, sc.Name, len(sc.Steps), running[sc.Id])
+			tplTag := ""
+			if sc.Template {
+				tplTag = " [template]"
+			}
+			fmt.Fprintf(stdout, "  %-18s %-22s %d step(s)%s%s\n", sc.Id, sc.Name, len(sc.Steps), tplTag, running[sc.Id])
 		}
 		return nil
 	case "run":

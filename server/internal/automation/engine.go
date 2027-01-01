@@ -144,22 +144,56 @@ func (m *Manager) Stop() {
 	m.mu.Unlock()
 }
 
-func (m *Manager) RunScene(ctx context.Context, sceneId, actor string) (RunInfo, error) {
-	m.mu.Lock()
-	var found *model.Scene
-	for i := range m.auto.Scenes {
-		if m.auto.Scenes[i].Id == sceneId {
-			sc := m.auto.Scenes[i]
-			sc.Steps = append([]model.SceneStep(nil), sc.Steps...)
-			found = &sc
-			break
+func flattenSceneSteps(scenesById map[string]model.Scene, steps []model.SceneStep, depth int, visiting map[string]bool) []model.SceneStep {
+	out := make([]model.SceneStep, 0, len(steps))
+	for _, st := range steps {
+		sid := strings.TrimSpace(st.SceneId)
+		if sid == "" {
+			out = append(out, st)
+			continue
+		}
+		sub, ok := scenesById[sid]
+		if !ok || depth > maxSceneDepth || visiting[sid] {
+			continue
+		}
+		visiting[sid] = true
+		subSteps := flattenSceneSteps(scenesById, sub.Steps, depth+1, visiting)
+		delete(visiting, sid)
+		if len(subSteps) > 0 {
+			subSteps[0].DelayMs += st.DelayMs
+			out = append(out, subSteps...)
 		}
 	}
+	return out
+}
+
+func (m *Manager) scenesByIdLocked() map[string]model.Scene {
+	out := make(map[string]model.Scene, len(m.auto.Scenes))
+	for _, sc := range m.auto.Scenes {
+		cp := sc
+		cp.Steps = append([]model.SceneStep(nil), sc.Steps...)
+		out[sc.Id] = cp
+	}
+	return out
+}
+
+func (m *Manager) RunScene(ctx context.Context, sceneId, actor string) (RunInfo, error) {
+	return m.runSceneById(ctx, sceneId, actor, false)
+}
+
+func (m *Manager) runSceneById(ctx context.Context, sceneId, actor string, allowTemplate bool) (RunInfo, error) {
+	m.mu.Lock()
+	scenesById := m.scenesByIdLocked()
+	found, ok := scenesById[sceneId]
 	m.mu.Unlock()
-	if found == nil {
+	if !ok {
 		return RunInfo{}, ErrSceneNotFound
 	}
-	return m.runSceneDef(ctx, *found, actor), nil
+	if found.Template && !allowTemplate {
+		return RunInfo{}, ErrSceneIsTemplate
+	}
+	found.Steps = flattenSceneSteps(scenesById, found.Steps, 1, map[string]bool{found.Id: true})
+	return m.runSceneDef(ctx, found, actor), nil
 }
 
 func (m *Manager) runSceneDef(ctx context.Context, sc model.Scene, actor string) RunInfo {
@@ -352,7 +386,7 @@ func (m *Manager) onScheduleTick() {
 	for _, sch := range toFire {
 		actor := "schedule:" + sch.Id
 		if strings.TrimSpace(sch.SceneId) != "" {
-			_, _ = m.RunScene(m.runContext(), sch.SceneId, actor)
+			_, _ = m.runSceneById(m.runContext(), sch.SceneId, actor, true)
 		} else {
 			m.execStep(m.runContext(), model.SceneStep{Target: sch.Target, Value: sch.Value}, actor, actor)
 		}
@@ -439,13 +473,16 @@ func (m *Manager) tryFireRule(r model.Rule) {
 
 	actor := "rule:" + r.Id
 	if strings.TrimSpace(r.ThenSceneId) != "" {
-		_, _ = m.RunScene(m.runContext(), r.ThenSceneId, actor)
+		_, _ = m.runSceneById(m.runContext(), r.ThenSceneId, actor, true)
 		return
 	}
+	m.mu.Lock()
+	scenesById := m.scenesByIdLocked()
+	m.mu.Unlock()
 	sc := model.Scene{
 		Id:    actor,
 		Name:  r.Name,
-		Steps: append([]model.SceneStep(nil), r.ThenSteps...),
+		Steps: flattenSceneSteps(scenesById, r.ThenSteps, 1, map[string]bool{}),
 	}
 	m.runSceneDef(m.runContext(), sc, actor)
 }

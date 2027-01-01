@@ -52,8 +52,8 @@ type Config struct {
 func DefaultConfig(homeDir string) Config {
 	certPath := filepath.Join(homeDir, ".local", "share", "network", "pki", "tls", "cert.pem")
 	return Config{
-		Id:    "system",
-		Name:  "System",
+		Id:    "vitals",
+		Name:  "Vitals",
 		Group: "System",
 		Mounts: []MountSpec{
 			{Id: "data", Label: "Data Storage", Path: "/mnt/data/storage", Primary: true},
@@ -98,10 +98,10 @@ func LoadOrInitConfig(path, homeDir string) (Config, error) {
 		return Config{}, fmt.Errorf("parse config: %w", err)
 	}
 	if strings.TrimSpace(cfg.Id) == "" {
-		cfg.Id = "system"
+		cfg.Id = "vitals"
 	}
 	if strings.TrimSpace(cfg.Name) == "" {
-		cfg.Name = "System"
+		cfg.Name = "Vitals"
 	}
 	if strings.TrimSpace(cfg.Group) == "" {
 		cfg.Group = "System"
@@ -147,7 +147,7 @@ func CollectAll(ctx context.Context, list []Collector) map[string]any {
 	for _, c := range list {
 		vals, err := c.Collect(ctx)
 		if err != nil {
-			log.Printf("sys-health: collector %s failed: %v", c.Name(), err)
+			log.Printf("vitals: collector %s failed: %v", c.Name(), err)
 			continue
 		}
 		for k, v := range vals {

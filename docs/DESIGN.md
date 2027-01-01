@@ -101,15 +101,15 @@ hub/
 │   └── check.sh
 ├── systemd/
 │   ├── hub.service
-│   └── sys-health.service
+│   └── vitals.service
 ├── scripts/
 │   └── pre-push                # Local pre-push hook (secret guard + existing tests)
-├── bin/                        # Gitignored staging (hub, sys-health)
+├── bin/                        # Gitignored staging (hub, vitals)
 └── server/                     # Zero-dependency Go module (hub/server)
     ├── go.mod
     ├── cmd/
     │   ├── hub/main.go         # `hub serve` | `hub password set` | `hub ctl ...` | `hub version`
-    │   └── sys-health/         # Pluggable Class A health sidecar + collectors/{storage,cert,backup,host,probes}.go
+    │   └── vitals/             # Pluggable Class A passive telemetry sidecar + collectors/{storage,cert,backup,host,probes}.go
     └── internal/
         ├── model/
         ├── auth/
@@ -216,7 +216,7 @@ Fundamental data types are kept strictly minimal and domain-agnostic; visual pre
 - `group`: default category hint (`Apps`, `Room`, `System`, etc.); overridable in Hub's `ui.json`.
 
 ### Live Class A Modules
-1. **Room Lights (`rgb` — Direct ESP32-S3 Firmware, `/home/magot/projects/rgb-wol`):**
+1. **Room Lights (`rgb-wol` — Direct ESP32-S3 Firmware, `/home/magot/projects/rgb-wol`):**
    Replaces the planned host-side `trionesd` daemon (`opti-7040f` has no Bluetooth adapter). Pure C ESP-IDF v6.1 firmware on an ESP32-S3 N16R8 speaks unbonded NimBLE GATT directly to the KSIPZE/Triones strip (`QHM-*`), connects over Wi-Fi + MicroLink Tailscale (`rgb.mgt.home`), applies perceptual gamma 2.2 LUT correction, and serves `/hub/{manifest,state,command}` + `/wol`:
    - `power` (`bool`, `rw`, `header`)
    - `mode` (`enum`, `rw`, `primary` — grouped expanding pills: `Static | Fade | Pulse | Strobe | Jump` with per-option color hints)
@@ -226,10 +226,10 @@ Fundamental data types are kept strictly minimal and domain-agnostic; visual pre
    - `ble_connected` (`bool`, `ro`, `secondary`)
    - `release_ble` (`trigger`, `wo`, `secondary` — disconnects for 5 minutes so the phone app can connect if needed)
    - `wake_opti` (`trigger`, `wo`, `secondary` — sends WoL magic packet to `opti-7040f`)
-2. **System Health (`sys-health`, `server/cmd/sys-health`):**
-   Replaces `files-stats` on `127.0.0.1:8766` (`systemd/sys-health.service`) with pluggable collectors under `server/cmd/sys-health/collectors/` (`storage`, `cert`, `backup`, `host`) plus zero-code-change drop-in `probes.d/*.json` loaders. Auto-initializes `config.json` (defaulting to `/home/magot/.local/share/network/pki/tls/cert.pem`) and reloads config/probes on `SIGHUP`. Podman `filebrowser` (`:8080`), the `Files` iframe tab, and `files.mgt.home` remain unchanged.
+2. **Vitals (`vitals`, `server/cmd/vitals`):**
+   Runs on `127.0.0.1:8766` (`systemd/vitals.service`) as a passive telemetry/read-only collector with pluggable collectors under `server/cmd/vitals/collectors/` (`storage`, `cert`, `backup`, `host`) plus zero-code-change drop-in `probes.d/*.json` loaders under `~/.local/share/vitals/`. Auto-initializes `~/.local/share/vitals/config.json` (defaulting to `/home/magot/.local/share/network/pki/tls/cert.pem`) and reloads config/probes on `SIGHUP`. Podman `filebrowser` (`:8080`), the `Files` iframe tab, and `files.mgt.home` remain unchanged.
 3. **NetLock Class A Facade (`http://127.0.0.1:8765/hub`):**
-   Read-only overview metrics (`active_schedules`, `devices_total`, `pending_total`, `internet_blocked`, `suspend_active`, `kill_switch_min_left`, `groups_total`) plus `hidden` tighten-only automation entities scoped at first-level `<groupId>.*` and `all.*`: `lock` (internet lock, `Essential` on), `focus` (internet lock + `Suspend`, `Essential` on), `blackout` (internet lock + `Suspend`, `Essential` off), `freeze` (`Suspend` only, internet stays on), `suspend` (adds to lock-time extra `Suspend` list), and `restrict` (subtracts from device-local `Essential` internet allowlist during internet locks). App autocomplete options come from device heartbeats (falling back to global installed apps for groups without a reporting device yet).
+   Read-only overview metrics (`mode` [`Unlocked | Freeze | Lock | Focus | Blackout`], auto-hiding `Quick Lock` / `kill_switch_min_left` and `Queue` / `pending_total` when `0`, `devices_total`, secondary `active_schedules` / `groups_total`, plus `hidden` `internet_blocked` / `suspend_active` for Hub event rules; no `header` entity so Hub shows `[Open]`) plus `hidden` tighten-only automation entities scoped at first-level `<groupId>.*` and `all.*`: `lock` (internet lock, `Essential` on), `focus` (internet lock + `Suspend`, `Essential` on), `blackout` (internet lock + `Suspend`, `Essential` off), `freeze` (`Suspend` only, internet stays on), `suspend` (adds to lock-time extra `Suspend` list), and `restrict` (subtracts from device-local `Essential` internet allowlist during internet locks). App autocomplete options come from device heartbeats (falling back to global installed apps for groups without a reporting device yet).
 
 ---
 
@@ -261,8 +261,10 @@ Used for rich standalone applications (e.g., **NetLock**, Podman **`filebrowser`
 
 Three v1 building blocks (all persisted in `automations.json`, logged to `audit.jsonl`):
 
-1. **Scenes (with Timed Sequences):**
-   - Ordered list of steps: `{ "target": "<module>.<entity>", "value": <val>, "delayMs": 0 }`.
+1. **Scenes (with Timed Sequences & Templates):**
+   - Ordered list of steps: each step sets either `{ "target": "<module>.<entity>", "value": <val>, "delayMs": 0 }` or `{ "sceneId": "<id>", "delayMs": 0 }`.
+   - Referenced scenes/templates are recursively flattened at run time (outer `delayMs` adds onto the inner scene's first flattened step); validation enforces cycle detection and a maximum nesting depth of `8`.
+   - `template: true` hides a scene from Overview and rejects direct manual runs (`ErrSceneIsTemplate` / `400 Bad Request`), while allowing it to be embedded as a step or targeted by Schedules and Rules.
    - Stateless one-shot execution (never fights subsequent physical knob changes).
    - **Cancellable / superseding:** Starting a conflicting/new run of the same scene (or calling cancel) cancels pending delayed steps cleanly.
    - **Partial-failure resilience:** An offline or rejecting module never aborts the remaining steps.

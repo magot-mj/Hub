@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"hub/server/cmd/sys-health/collectors"
+	"hub/server/cmd/vitals/collectors"
 	"hub/server/internal/model"
 	"log"
 	"net/http"
@@ -92,22 +92,22 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func main() {
 	home, _ := os.UserHomeDir()
-	defaultDir := filepath.Join(home, ".local", "share", "sys-health")
+	defaultDir := filepath.Join(home, ".local", "share", "vitals")
 
 	listen := flag.String("listen", "127.0.0.1:8766", "HTTP listen address")
-	cfgPath := flag.String("config", filepath.Join(defaultDir, "config.json"), "Path to sys-health config.json")
+	cfgPath := flag.String("config", filepath.Join(defaultDir, "config.json"), "Path to vitals config.json")
 	probesDir := flag.String("probes-dir", filepath.Join(defaultDir, "probes.d"), "Drop-in probe descriptor directory")
 	showVer := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
 
 	if *showVer {
-		fmt.Printf("sys-health v%s\n", version)
+		fmt.Printf("vitals v%s\n", version)
 		return
 	}
 
 	srv, err := newServer(*cfgPath, *probesDir, home)
 	if err != nil {
-		log.Fatalf("sys-health init: %v", err)
+		log.Fatalf("vitals init: %v", err)
 	}
 
 	sighup := make(chan os.Signal, 1)
@@ -115,9 +115,9 @@ func main() {
 	go func() {
 		for range sighup {
 			if err := srv.reload(); err != nil {
-				log.Printf("sys-health reload failed: %v", err)
+				log.Printf("vitals reload failed: %v", err)
 			} else {
-				log.Printf("sys-health reloaded config")
+				log.Printf("vitals reloaded config")
 			}
 		}
 	}()
@@ -137,7 +137,7 @@ func main() {
 		_ = httpSrv.Shutdown(shCtx)
 	}()
 
-	log.Printf("sys-health v%s listening on http://%s (config=%s, probes=%s)", version, *listen, *cfgPath, *probesDir)
+	log.Printf("vitals v%s listening on http://%s (config=%s, probes=%s)", version, *listen, *cfgPath, *probesDir)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(fmt.Errorf("serve: %w", err))
 	}
