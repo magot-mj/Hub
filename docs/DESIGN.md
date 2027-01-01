@@ -1,6 +1,6 @@
 # Hub Control Room — System Design & Contracts
 
-**Status:** Implemented & Running (`v0.2.0` — Phases 0–4 shipped)  
+**Status:** Finalized & Closed (`v0.2.0` — Phases 0–4 shipped, 2026-12-31)  
 **Project Path:** `/home/magot/projects/hub` *(symlinked at `/home/magot/projects/antigravity/hub`)*  
 **Binary:** `/usr/local/bin/hub` (staged in `hub/bin/hub` by `./dev.sh build`, installed by `./dev.sh deploy`; single binary on `$PATH`) (`hub serve` | `hub password set` | `hub ctl ...` | `hub version`)  
 **Hub Runtime Data Dir:** `~/.local/share/hub/` (`0700`, files `0600`)  
